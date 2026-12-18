@@ -188,7 +188,7 @@
   const ui = { me: null, current: store.get(P + "tab", "role"), redraw: null };
 
   function shell(inner) {
-    app.innerHTML = `<header class="top"><span class="brand"><span class="logo">⛳</span> ${esc(S.title)}</span></header><main>${inner}</main>
+    app.innerHTML = `<header class="top"><span class="brand"><span class="logo"><img src="icon-180.png?v=6" alt=""></span> ${esc(S.title)}</span></header><main>${inner}</main>
     <footer class="foot">Golf &amp; Country Club Seegarten · Silvester 2026 · Alle Figuren und Firmen sind frei erfunden.</footer>`;
   }
 
@@ -207,7 +207,7 @@
     ui.redraw = null;
     shell(`
       <section class="hero">
-        <div class="crest">⛳</div>
+        <div class="crest"><img src="icon-512.png?v=6" alt=""></div>
         <p class="kicker">Golf &amp; Country Club Seegarten · Silvester 2026</p>
         <h1>${esc(S.title)}</h1>
         <p class="sub">${esc(S.subtitle)}</p>
@@ -237,7 +237,7 @@
     const [pname, rkey] = ui.me; const role = S.roles[rkey]; const ctx = makeCtx(rkey);
     const m = document.createElement("div"); m.className = "modal";
     m.innerHTML = `<div class="sheet">
-      <div class="crest">⛳</div>
+      <div class="crest"><img src="icon-512.png?v=6" alt=""></div>
       <p class="kicker">Willkommen im Seegarten, ${esc(pname)}</p>
       <p class="small">Am Silvesterabend bist du</p>
       <h1>${tpl("{me.name}", ctx)}</h1>
@@ -263,7 +263,7 @@
     const isMaster = norm(pname) === norm(S.master);
 
     shell(`
-      <div class="cover gone" id="cover"><div><div class="crest">⛳</div><p>Geheime Rollenkarte von</p><h2>${esc(pname)}</h2><button class="btn gold" id="open">Antippen zum Öffnen</button></div></div>
+      <div class="cover gone" id="cover"><div><div class="crest"><img src="icon-512.png?v=6" alt=""></div><p>Geheime Rollenkarte von</p><h2>${esc(pname)}</h2><button class="btn gold" id="open">Antippen zum Öffnen</button></div></div>
       <section class="rolehead">
         <p class="small">${esc(pname)}${isMaster ? " · Spielleitung" : ""}</p>
         <h1>${tpl("{me.name}", ctx)}</h1>
