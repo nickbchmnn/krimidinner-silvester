@@ -1,112 +1,74 @@
-/* Mitternacht im Belvédère – Krimidinner-App (statisch, ohne Server) */
+/* Letzter Abschlag – Krimidinner-App für einen Abend (statisch + ntfy.sh für Live-Steuerung & Push) */
 (function () {
   "use strict";
   const K = "Seegarten-2026-Abschlag";
 
-  // ---------- Kodierung (Spoiler-Schutz, kein echter Kopierschutz) ----------
+  // ---------- Spieldaten entschlüsseln (Spoiler-Schutz, kein echter Kopierschutz) ----------
   function xorBytes(u) { for (let i = 0; i < u.length; i++) u[i] ^= K.charCodeAt(i % K.length); return u; }
   function b64ToBytes(b64) { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
-  function bytesToB64(u) { let s = ""; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
-  function encodeGame(obj) {
-    const u = xorBytes(new TextEncoder().encode(JSON.stringify(obj)));
-    return bytesToB64(u).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-  function decodeGame(code) {
-    try {
-      let b = code.replace(/-/g, "+").replace(/_/g, "/");
-      while (b.length % 4) b += "=";
-      const obj = JSON.parse(new TextDecoder().decode(xorBytes(b64ToBytes(b))));
-      if (!obj || !Array.isArray(obj.p)) return null;
-      return obj;
-    } catch (e) { return null; }
-  }
-  if (!window.STORY && window.__D) {
-    new Function(new TextDecoder().decode(xorBytes(b64ToBytes(window.__D))))();
-  }
+  if (!window.STORY && window.__D) new Function(new TextDecoder().decode(xorBytes(b64ToBytes(window.__D))))();
   const S = window.STORY;
 
   // ---------- Hilfsfunktionen ----------
   const $ = (sel, el) => (el || document).querySelector(sel);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const norm = (s) => String(s).trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
+  const slug = (s) => norm(s).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
     del(k) { try { localStorage.removeItem(k); } catch (e) {} }
   };
-  function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+  const P = /[?&]test\b/.test(location.search) ? "la26test:" : "la26:"; // localStorage-Präfix
 
   // ---------- Kontext & Templates ----------
-  function makeCtx(game, meRole) {
+  const ROSTER = S.roster;
+  function makeCtx(meRole) {
     const ctx = { present: new Set(), g: {}, player: {}, me: meRole || null };
-    (game ? game.p : []).forEach(([n, r, g]) => { ctx.present.add(r); ctx.g[r] = g; ctx.player[r] = n; });
+    ROSTER.forEach(([n, r, g]) => { ctx.present.add(r); ctx.g[r] = g; ctx.player[r] = n; });
     return ctx;
   }
-  function variant(k, ctx) {
-    if (k === "me") k = ctx.me;
-    const r = S.roles[k]; if (!r) return null;
-    return r[ctx.g[k] || "f"];
-  }
+  function variant(k, ctx) { if (k === "me") k = ctx.me; const r = S.roles[k]; return r ? r[ctx.g[k] || "f"] : null; }
   function gender(k, ctx) { if (k === "me") k = ctx.me; return ctx.g[k] || "f"; }
   function tpl(s, ctx) {
     if (!s) return "";
-    s = s.replace(/\[\[(!?)(\w+):([\s\S]*?)\]\]/g, (m, neg, k, body) => {
-      const has = ctx.present.has(k);
-      return (neg ? !has : has) ? body.replace(/^ /, "") : "";
-    });
+    s = s.replace(/\[\[(!?)(\w+):([\s\S]*?)\]\]/g, (m, neg, k, body) => { const has = ctx.present.has(k); return (neg ? !has : has) ? body.replace(/^ /, "") : ""; });
     s = s.replace(/\{(\w+)\|([^|{}]*)\|([^|{}]*)\}/g, (m, k, a, b) => (gender(k, ctx) === "m" ? a : b));
-    s = s.replace(/\{(\w+)(?:\.(\w+))?\}/g, (m, k, f) => {
-      const v = variant(k, ctx); if (!v) return m;
-      return esc(v[f || "name"] || "");
-    });
+    s = s.replace(/\{(\w+)(?:\.(\w+))?\}/g, (m, k, f) => { const v = variant(k, ctx); return v ? esc(v[f || "name"] || "") : m; });
     return s;
   }
+  const plain = (s, ctx) => tpl(s, ctx).replace(/\*\*([^*]+)\*\*/g, "$1").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 
   // ---------- Mini-Markdown ----------
-  function inline(s) {
-    return s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
-  }
+  function inline(s) { return s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\*([^*\n]+)\*/g, "<em>$1</em>"); }
   function table(rows) {
     const cells = (r) => r.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
     const body = rows.filter((r) => !/^\|[\s\-|]+\|$/.test(r));
     const head = cells(body.shift());
-    return '<div class="tablewrap"><table><thead><tr>' + head.map((c) => "<th>" + inline(c) + "</th>").join("") +
-      "</tr></thead><tbody>" + body.map((r) => "<tr>" + cells(r).map((c) => "<td>" + inline(c) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>";
+    return '<div class="tablewrap"><table><thead><tr>' + head.map((c) => "<th>" + inline(c) + "</th>").join("") + "</tr></thead><tbody>" +
+      body.map((r) => "<tr>" + cells(r).map((c) => "<td>" + inline(c) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>";
   }
   const LIST = /^\s*([-*]|\d+\.) /;
   function md(src) {
-    const lines = src.replace(/\r/g, "").split("\n");
-    const out = []; let i = 0;
+    const lines = src.replace(/\r/g, "").split("\n"); const out = []; let i = 0;
     while (i < lines.length) {
       const l = lines[i];
       if (!l.trim()) { i++; continue; }
       if (/^\s*---\s*$/.test(l)) { out.push("<hr>"); i++; continue; }
-      let m = l.match(/^(#{1,4}) (.*)/);
+      const m = l.match(/^(#{1,4}) (.*)/);
       if (m) { const lv = Math.min(m[1].length + 1, 4); out.push(`<h${lv}>${inline(m[2])}</h${lv}>`); i++; continue; }
-      if (/^>/.test(l)) {
-        const buf = []; while (i < lines.length && /^>/.test(lines[i])) { buf.push(lines[i].replace(/^>\s?/, "")); i++; }
-        out.push("<blockquote>" + md(buf.join("\n")) + "</blockquote>"); continue;
-      }
-      if (/^\|/.test(l)) {
-        const rows = []; while (i < lines.length && /^\|/.test(lines[i])) { rows.push(lines[i]); i++; }
-        out.push(table(rows)); continue;
-      }
+      if (/^>/.test(l)) { const buf = []; while (i < lines.length && /^>/.test(lines[i])) { buf.push(lines[i].replace(/^>\s?/, "")); i++; } out.push("<blockquote>" + md(buf.join("\n")) + "</blockquote>"); continue; }
+      if (/^\|/.test(l)) { const rows = []; while (i < lines.length && /^\|/.test(lines[i])) { rows.push(lines[i]); i++; } out.push(table(rows)); continue; }
       if (LIST.test(l)) {
-        const ordered = /^\s*\d+\./.test(l);
-        const items = [];
+        const ordered = /^\s*\d+\./.test(l); const items = [];
         while (i < lines.length && lines[i].trim() && (LIST.test(lines[i]) || /^\s+\S/.test(lines[i]))) {
           const ln = lines[i];
           if (/^\S/.test(ln)) items.push({ t: ln.replace(/^([-*]|\d+\.) /, ""), sub: [] });
-          else if (items.length) {
-            const t = ln.trim();
-            if (/^[-*] /.test(t)) items[items.length - 1].sub.push(t.slice(2));
-            else items[items.length - 1].t += " " + t;
-          }
+          else if (items.length) { const t = ln.trim(); if (/^[-*] /.test(t)) items[items.length - 1].sub.push(t.slice(2)); else items[items.length - 1].t += " " + t; }
           i++;
         }
         const tag = ordered ? "ol" : "ul";
-        out.push(`<${tag}>` + items.map((it) => "<li>" + inline(it.t) +
-          (it.sub.length ? "<ul>" + it.sub.map((s) => "<li>" + inline(s) + "</li>").join("") + "</ul>" : "") + "</li>").join("") + `</${tag}>`);
+        out.push(`<${tag}>` + items.map((it) => "<li>" + inline(it.t) + (it.sub.length ? "<ul>" + it.sub.map((s) => "<li>" + inline(s) + "</li>").join("") + "</ul>" : "") + "</li>").join("") + `</${tag}>`);
         continue;
       }
       const buf = [];
@@ -117,41 +79,119 @@
   }
   const render = (s, ctx) => md(tpl(s, ctx));
 
-  // ---------- Router ----------
+  // ---------- Live-Steuerung über ntfy.sh ----------
+  const ACTS = ["a1", "a2", "a3", "fin", "sol"];
+  const actIdx = (a) => ACTS.indexOf(a); // -1 = noch nicht gestartet
+  const BASE = S.ntfyBase + (/[?&]test\b/.test(location.search) ? "-test" : ""); // ?test = eigener Testkanal
+  const STATE_TOPIC = BASE + "-state";
+  const topicOf = (name) => BASE + "-" + slug(name);
+  const live = { act: store.get(P + "act", "0"), ok: null, inbox: [], seen: new Set(store.get(P + "seen", [])), es: [] };
+
+  async function publish(topic, title, message, extra) {
+    const o = Object.assign({ title, message, priority: 4, click: location.href.split("#")[0] }, extra || {});
+    if (Array.isArray(o.tags)) o.tags = o.tags.join(",");
+    const q = Object.keys(o).map((k) => k + "=" + encodeURIComponent(o[k])).join("&");
+    const r = await fetch(`${S.ntfyServer}/${topic}/publish?${q}`, { cache: "no-store" });
+    if (!r.ok) throw new Error("ntfy " + r.status);
+  }
+  async function poll(topic) {
+    const r = await fetch(`${S.ntfyServer}/${topic}/json?poll=1&since=all`, { cache: "no-store" });
+    if (!r.ok) throw new Error("ntfy " + r.status);
+    return (await r.text()).split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch (e) { return null; } }).filter((m) => m && m.event === "message");
+  }
+  function subscribe(topic, onMsg, since) {
+    try {
+      const es = new EventSource(`${S.ntfyServer}/${topic}/sse?since=${since || "all"}`);
+      es.onmessage = (e) => { try { const m = JSON.parse(e.data); if (m.event === "message") onMsg(m); } catch (x) {} };
+      live.es.push(es);
+    } catch (e) {}
+  }
+  function stateFrom(msgs) {
+    let st = null;
+    msgs.forEach((m) => { if (/^STATE:/.test(m.message || "")) st = m.message.slice(6); });
+    return st;
+  }
+  function setAct(a, fromLive) {
+    if (a === null || a === undefined) return;
+    const changed = a !== live.act;
+    live.act = a; store.set(P + "act", a);
+    if (changed && fromLive) {
+      if (actIdx(a) >= 0) { alertUser(); if (ui.current !== "lead") ui.current = a; }
+    }
+    if (ui.redraw) ui.redraw();
+  }
+
+  // Ton & Vibration
+  let audioCtx = null;
+  function unlockAudio() { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") audioCtx.resume(); } catch (e) {} }
+  document.addEventListener("pointerdown", unlockAudio, { once: false, passive: true });
+  function alertUser() {
+    try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) {}
+    try {
+      if (!audioCtx) return;
+      [0, 0.18].forEach((t, i) => {
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.frequency.value = i ? 1046 : 784; o.type = "sine";
+        g.gain.setValueAtTime(0.0001, audioCtx.currentTime + t);
+        g.gain.exponentialRampToValueAtTime(0.25, audioCtx.currentTime + t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + t + 0.35);
+        o.connect(g).connect(audioCtx.destination); o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.4);
+      });
+    } catch (e) {}
+  }
+  function toast(title, text) {
+    const t = document.createElement("div"); t.className = "toast";
+    t.innerHTML = `<b>${esc(title || "")}</b><div>${esc(text || "")}</div>`;
+    t.onclick = () => t.remove(); document.body.appendChild(t);
+    setTimeout(() => t.classList.add("in"), 20); setTimeout(() => { t.classList.remove("in"); setTimeout(() => t.remove(), 400); }, 9000);
+  }
+
+  async function startLive(name) {
+    live.es.forEach((e) => e.close()); live.es = [];
+    let sinceS = "all";
+    try {
+      const sm = await poll(STATE_TOPIC);
+      setAct(stateFrom(sm) || "0", false); live.ok = true; // leerer Kanal (ntfy speichert 12 h) = noch nicht gestartet
+      if (sm.length) sinceS = sm[sm.length - 1].id;
+    } catch (e) { live.ok = false; }
+    subscribe(STATE_TOPIC, (m) => { const st = stateFrom([m]); if (st !== null) setAct(st, true); }, sinceS);
+    if (name) {
+      const mine = topicOf(name);
+      let sinceM = "all";
+      try { const pm = await poll(mine); live.inbox = pm.filter((m) => !(m.tags || []).includes("act")); if (pm.length) sinceM = pm[pm.length - 1].id; } catch (e) {}
+      subscribe(mine, (m) => {
+        if ((m.tags || []).includes("act")) return; // Akt-Wechsel kommt über den State-Kanal
+        if (live.inbox.some((x) => x.id === m.id)) return;
+        live.inbox.push(m); alertUser(); toast(m.title, m.message);
+        if (ui.redraw) ui.redraw();
+      }, sinceM);
+      if (ui.redraw) ui.redraw();
+    }
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && ui.me) startLive(ui.me[0]); });
+
+  // ---------- App ----------
   const app = $("#app");
-  function parseHash() {
-    const h = location.hash.replace(/^#/, "");
-    if (h === "setup") return { view: "setup" };
-    if (h === "about") return { view: "about" };
-    const q = new URLSearchParams(h);
-    if (q.get("g")) return { view: q.get("v") || "game", code: q.get("g") };
-    return { view: "home" };
-  }
-  function go(hash) { if (location.hash === "#" + hash) route(); else location.hash = hash; }
-  window.addEventListener("hashchange", route);
+  const ui = { me: null, current: store.get(P + "tab", "role"), redraw: null };
 
-  function route() {
-    window.scrollTo(0, 0);
-    const r = parseHash();
-    if (r.view === "setup") return viewSetup();
-    if (r.view === "home") return viewHome();
-    const game = decodeGame(r.code);
-    if (!game) return viewError("Dieser Spiel-Link ist ungültig oder unvollständig. Bitte den ganzen Link nochmals kopieren.");
-    if (r.view === "host") return viewHost(game, r.code);
-    if (r.view === "narrator") return viewNarrator(game, r.code);
-    return viewGame(game, r.code);
+  function shell(inner) {
+    app.innerHTML = `<header class="top"><span class="brand"><span class="logo">⛳</span> ${esc(S.title)}</span></header><main>${inner}</main>
+    <footer class="foot">Golf &amp; Country Club Seegarten · Silvester 2026 · Alle Figuren und Firmen sind frei erfunden.</footer>`;
   }
 
-  function shell(inner, opts) {
-    opts = opts || {};
-    app.innerHTML = `<header class="top"><a href="#" class="brand" data-home><span class="logo">⛳</span> <span>${esc(S.title)}</span></a>${opts.right || ""}</header><main>${inner}</main>
-    <footer class="foot">Golf &amp; Country Club Seegarten · Ein Krimidinner · Alle Figuren und Firmen sind frei erfunden.</footer>`;
-    const h = $("[data-home]"); if (h && opts.homeHref) h.setAttribute("href", opts.homeHref);
+  function start() {
+    const myName = store.get(P + "me", null);
+    const entry = myName && ROSTER.find((p) => norm(p[0]) === norm(myName));
+    if (!entry) return viewLogin();
+    ui.me = entry;
+    viewPlayer();
+    startLive(entry[0]);
+    if (!store.get(P + "welcomed", false)) showWelcome();
   }
 
-  // ---------- Startseite ----------
-  function viewHome() {
-    const last = store.get("lastGame", null);
+  // ---------- Anmeldung ----------
+  function viewLogin() {
+    ui.redraw = null;
     shell(`
       <section class="hero">
         <div class="crest">⛳</div>
@@ -161,303 +201,259 @@
         <p class="lead">${esc(S.lead)}</p>
       </section>
       <section class="card">
-        <h2>Gastgeber</h2>
-        <p>Paare und Gäste eintragen, Rollen verteilen lassen, Link an alle schicken.</p>
-        <button class="btn gold" data-go="setup">Neues Spiel erstellen</button>
-        ${last ? `<button class="btn ghost" data-last>Zum letzten Spiel</button>` : ""}
-      </section>
-      <section class="card">
-        <h2>Mitspielende</h2>
-        <p>Du hast einen Link bekommen? Öffne ihn, tipp deinen Namen ein und erfahre deine Rolle.</p>
-      </section>
-      <section class="card">
-        <h2>So läuft der Abend</h2>
-        ${md(`- 7–11 Personen (zwei Paare, ein Single, weitere Gäste), ca. 3 Stunden, perfekt zu einem 3-Gang-Menü.
-- Alle kennen ihre Rolle vorab: Geheimnisse, Lügen, Lästereien, Outfit-Tipps und Requisiten zum Ausdrucken.
-- Ein **Prolog** und **3 Akte** – mit jedem Akt kommen neue Beweise, Enthüllungen und Aufgaben.
-- Dazu **Nebenmissionen** für alle – und im **Finale** wird angeklagt, abgestimmt und aufgelöst. Rechtzeitig vor Mitternacht! 🍾`)}
-      </section>`);
-    app.querySelector("[data-go]").onclick = () => go("setup");
-    const l = app.querySelector("[data-last]"); if (l) l.onclick = () => go("g=" + last + "&v=host");
-  }
-
-  function viewError(msg) {
-    shell(`<section class="card"><h2>Hoppla</h2><p>${esc(msg)}</p><a class="btn" href="#">Zur Startseite</a></section>`);
-  }
-
-  // ---------- Setup (Gastgeber) ----------
-  const MAX_OTHERS = S.others.length;
-  function viewSetup() {
-    const blank = (g) => ({ n: "", g: g });
-    let draft = store.get("setupDraft2", null);
-    if (!draft || !draft.c1) draft = { c1: [blank("f"), blank("m")], c2: [blank("f"), blank("m")], single: blank("m"), others: Array.from({ length: MAX_OTHERS }, () => blank("m")) };
-    const save = () => store.set("setupDraft2", draft);
-    const row = (path, r, label, ph) => `
-        <div class="row">
-          <span class="num">${label}</span>
-          <input type="text" placeholder="${ph}" value="${esc(r.n)}" data-p="${path}" class="nm" maxlength="30" autocomplete="off">
-          <div class="seg" data-p="${path}">
-            <button type="button" class="${r.g === "m" ? "on" : ""}" data-g="m" title="Figur als Mann">Mann</button>
-            <button type="button" class="${r.g === "f" ? "on" : ""}" data-g="f" title="Figur als Frau">Frau</button>
-          </div>
-        </div>`;
-    shell(`
-      <section class="card">
-        <h1>Neues Spiel</h1>
-        <p>Bei jeder Person wählst du, ob ihre Figur als <b>Mann</b> oder <b>Frau</b> gespielt wird – Namen und Texte passen sich an.</p>
-        <div id="rows"></div>
+        <h2>Einchecken</h2>
+        <p>Tipp deinen Vornamen ein. Du erfährst sofort, wer du heute Nacht bist.</p>
+        <form id="login"><input type="text" id="name" placeholder="Dein Vorname" autocomplete="off" autocapitalize="words"><button class="btn gold">Einchecken</button></form>
         <p class="err" id="err"></p>
-        <button class="btn gold" id="create">Spiel erstellen & Link erzeugen</button>
-      </section>
-      <section class="card muted">
-        <h3>Gut zu wissen</h3>
-        ${md(`- **Paare** spielen auch im Spiel ein Paar. Welches Paar welche Rollen bekommt, entscheidet der Zufall.
-- Der **Single** bekommt die Rolle der Person, die den ganzen Abend auf Partnersuche ist.
-- **Weitere Gäste:** mindestens 2, höchstens ${MAX_OTHERS}. Je mehr, desto mehr Zusatzrollen – die Story passt sich an.
-- Alles wird zufällig verteilt – auch du weisst nicht, wer der Täter ist. Nichts wird auf einem Server gespeichert; die Zuteilung steckt verschlüsselt im Link.`)}
-      </section>`);
-
-    const get = (p) => { const [a, b] = p.split("."); return b === undefined ? draft[a] : draft[a][+b]; };
-    function drawRows() {
-      $("#rows").innerHTML =
-        `<h3 class="grp">Paar 1</h3>` + row("c1.0", draft.c1[0], "♥", "Name") + row("c1.1", draft.c1[1], "♥", "Name Partner/in") +
-        `<h3 class="grp">Paar 2</h3>` + row("c2.0", draft.c2[0], "♥", "Name") + row("c2.1", draft.c2[1], "♥", "Name Partner/in") +
-        `<h3 class="grp">Single auf Partnersuche</h3>` + row("single", draft.single, "★", "Name") +
-        `<h3 class="grp">Weitere Gäste</h3>` + draft.others.map((r, i) => row("others." + i, r, i + 1, i < 2 ? "Name" : "Name (optional)")).join("");
-      app.querySelectorAll(".nm").forEach((el) => el.addEventListener("input", (e) => { get(e.target.dataset.p).n = e.target.value; save(); }));
-      app.querySelectorAll(".seg button").forEach((b) => b.onclick = () => { get(b.parentNode.dataset.p).g = b.dataset.g; save(); drawRows(); });
-    }
-    drawRows();
-
-    $("#create").onclick = () => {
-      const err = $("#err"); err.textContent = "";
-      const clean = (r) => ({ n: r.n.trim(), g: r.g });
-      const c1 = draft.c1.map(clean), c2 = draft.c2.map(clean), single = clean(draft.single);
-      const others = draft.others.map(clean).filter((r) => r.n);
-      if (c1.some((r) => !r.n) || c2.some((r) => !r.n)) return (err.textContent = "Bitte beide Paare vollständig eintragen.");
-      if (!single.n) return (err.textContent = "Bitte den Single eintragen.");
-      if (others.length < 2) return (err.textContent = "Es braucht mindestens 2 weitere Gäste (insgesamt mindestens 7).");
-      const all = [...c1, ...c2, single, ...others];
-      const names = all.map((p) => norm(p.n));
-      if (new Set(names).size !== names.length) return (err.textContent = "Zwei Personen haben den gleichen Namen – bitte unterscheiden (z.B. „Lisa M.“ und „Lisa K.“).");
-      const p = [];
-      const coupleRoles = shuffle(S.couples);
-      [c1, c2].forEach((c, i) => { const rs = shuffle(coupleRoles[i]); c.forEach((r, j) => p.push([r.n, rs[j], r.g])); });
-      p.push([single.n, S.single, single.g]);
-      const oRoles = shuffle(S.others.slice(0, others.length));
-      others.forEach((r, i) => p.push([r.n, oRoles[i], r.g]));
-      const code = encodeGame({ v: 2, p: p });
-      store.set("lastGame", code);
-      go("g=" + code + "&v=host");
-    };
-  }
-
-  function gameUrl(code) { return location.href.split("#")[0] + "#g=" + code; }
-
-  // ---------- Gastgeber-Übersicht ----------
-  function viewHost(game, code) {
-    const url = gameUrl(code);
-    const invite = `⛳ Einladung: Krimidinner an Silvester!\n\n„${S.title}“ – Silvesternacht im Golf & Country Club Seegarten. Champagner, Austern, gegenseitige Verachtung. Und um 21:55 liegt der Clubpräsident tot im Trophäenraum.\n\nÖffne diesen Link, tipp deinen Namen ein und lies deine Rolle (geheim halten!):\n${url}\n\nBitte komm im passenden Outfit deiner Rolle und druck deine Requisiten aus. 🍾`;
-    shell(`
-      <section class="card">
-        <h1>Spiel erstellt ✨</h1>
-        <p>Schick diesen Link an alle Mitspielenden (z.B. in die WhatsApp-Gruppe). Jede Person tippt ihren Namen ein und sieht nur ihre eigene Rolle.</p>
-        <div class="linkbox"><input readonly value="${esc(url)}" id="url"><button class="btn small" id="copy">Kopieren</button></div>
-        <div class="btnrow">
-          ${navigator.share ? `<button class="btn gold" id="share">Teilen …</button>` : ""}
-          <a class="btn" href="https://wa.me/?text=${encodeURIComponent(invite)}" target="_blank" rel="noopener">Per WhatsApp senden</a>
-        </div>
-        <details><summary>Einladungstext anzeigen</summary><textarea readonly rows="9" id="inv">${esc(invite)}</textarea><button class="btn small" id="copyinv">Text kopieren</button></details>
-      </section>
-      <section class="card">
-        <h2>Mitspielende (${game.p.length})</h2>
-        <ul class="plist">${game.p.map((p) => `<li>${esc(p[0])}</li>`).join("")}</ul>
-        <div class="btnrow">
-          <a class="btn" href="#g=${code}">Selbst mitspielen → meine Rolle</a>
-          <a class="btn" href="#g=${code}&v=narrator">Erzähler-Modus</a>
-        </div>
-      </section>
-      <section class="card muted">
-        <h3>Zuteilung ansehen</h3>
-        <p>Nur nötig, falls etwas schiefgeht. <b>Achtung: verrät, wer der Täter ist!</b></p>
-        <button class="btn ghost small" id="reveal">Zuteilung anzeigen</button>
-        <div id="assign"></div>
-      </section>
-      <section class="card">${render(S.hostGuide, makeCtx(game))}</section>`);
-    $("#copy").onclick = () => copy(url, $("#copy"));
-    $("#copyinv").onclick = () => copy(invite, $("#copyinv"));
-    const sh = $("#share"); if (sh) sh.onclick = () => navigator.share({ title: S.title, text: invite }).catch(() => {});
-    $("#reveal").onclick = () => {
-      if (!confirm("Wirklich anzeigen? Danach weisst du, wer der Mörder ist.")) return;
-      const ctx = makeCtx(game);
-      $("#assign").innerHTML = "<ul class='plist'>" + game.p.map(([n, r]) => `<li><b>${esc(n)}</b> → ${tpl("{" + r + "}", ctx)} (${tpl("{" + r + ".job}", ctx)})${S.roles[r].murderer ? " 🔪" : ""}</li>`).join("") + "</ul>";
-      $("#reveal").remove();
-    };
-  }
-  function copy(text, btn) {
-    const done = () => { const t = btn.textContent; btn.textContent = "Kopiert ✓"; setTimeout(() => (btn.textContent = t), 1500); };
-    if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
-    else fallbackCopy(text, done);
-  }
-  function fallbackCopy(text, done) { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); done(); } catch (e) {} ta.remove(); }
-
-  // ---------- Spiel (Spieler) ----------
-  function viewGame(game, code) {
-    const meKey = "me:" + code;
-    const myName = store.get(meKey, null);
-    const entry = myName ? game.p.find((p) => norm(p[0]) === norm(myName)) : null;
-    if (!entry) return viewLogin(game, code);
-    viewPlayer(game, code, entry);
-  }
-
-  function viewLogin(game, code) {
-    shell(`
-      <section class="hero small">
-        <div class="crest">⛳</div>
-        <h1>${esc(S.title)}</h1>
-        <p class="sub">${esc(S.subtitle)}</p>
-      </section>
-      <section class="card">
-        <h2>Wer bist du?</h2>
-        <p>Tipp deinen Namen ein, so wie ihn der Gastgeber eingetragen hat.</p>
-        <form id="login"><input type="text" id="name" placeholder="Dein Name" autocomplete="off" autofocus><button class="btn gold">Meine Rolle anzeigen</button></form>
-        <p class="err" id="err"></p>
-        <p class="hint">Bitte nur den eigenen Namen eingeben – Ehrensache! 🤞</p>
-      </section>
-      <section class="card muted">
-        <div class="btnrow"><a class="btn ghost small" href="#g=${code}&v=narrator">Erzähler-Modus</a></div>
       </section>`);
     $("#login").onsubmit = (e) => {
       e.preventDefault();
       const v = $("#name").value;
-      const entry = game.p.find((p) => norm(p[0]) === norm(v));
-      if (!entry) {
-        const close = game.p.filter((p) => norm(p[0]).startsWith(norm(v).slice(0, 2)) && norm(v).length >= 2);
-        $("#err").textContent = "Diesen Namen gibt es in diesem Spiel nicht." + (close.length === 1 ? ` Meinst du „${close[0][0]}“?` : " Schreibweise prüfen oder beim Gastgeber nachfragen.");
-        return;
-      }
-      store.set("me:" + code, entry[0]);
-      viewPlayer(game, code, entry);
+      const entry = ROSTER.find((p) => norm(p[0]) === norm(v)) || ROSTER.find((p) => norm(p[0]).split(" ")[0] === norm(v).split(" ")[0]);
+      if (!norm(v)) return;
+      if (!entry) { $("#err").textContent = "Diesen Namen finden wir nicht auf der Gästeliste. Prüf die Schreibweise – oder melde dich bei Nick."; return; }
+      store.set(P + "me", entry[0]);
+      store.del(P + "welcomed");
+      ui.current = "role";
+      start();
     };
   }
 
-  const ACTS = [["a1", "Akt 1"], ["a2", "Akt 2"], ["a3", "Akt 3"], ["fin", "Finale"]];
+  // ---------- Willkommensfenster ----------
+  function showWelcome() {
+    const [pname, rkey] = ui.me; const role = S.roles[rkey]; const ctx = makeCtx(rkey);
+    const m = document.createElement("div"); m.className = "modal";
+    m.innerHTML = `<div class="sheet">
+      <div class="crest">⛳</div>
+      <p class="kicker">Willkommen im Seegarten, ${esc(pname)}</p>
+      <p class="small">Heute Nacht bist du</p>
+      <h1>${tpl("{me.name}", ctx)}</h1>
+      <p class="job">${tpl("{me.job}", ctx)}</p>
+      <div class="pub">${render(role.pub, ctx)}</div>
+      <h3>So siehst du aus</h3>${render(role.costume, ctx)}
+      <h3>Das bringst du mit</h3>
+      <ul class="bring">${(S.bring[rkey] || []).map((b) => `<li>${inline(tpl(b, ctx))}</li>`).join("")}</ul>
+      <p class="hint">Alles Weitere – deine Geheimnisse, deine Lügen und was du über die anderen weisst – findest du gleich in deiner Rolle. Zeig sie niemandem!</p>
+      <div class="btnrow center"><button class="btn" id="wprint">🖨️ Requisiten drucken</button><button class="btn gold" id="wok">Verstanden – zu meiner Rolle</button></div>
+    </div>`;
+    document.body.appendChild(m);
+    $("#wprint", m).onclick = () => printProps(role.props, ctx);
+    $("#wok", m).onclick = () => { store.set(P + "welcomed", true); m.remove(); window.scrollTo(0, 0); };
+  }
 
-  function viewPlayer(game, code, entry) {
-    const [pname, rkey] = entry;
+  // ---------- Hauptansicht ----------
+  function viewPlayer() {
+    const [pname, rkey] = ui.me;
     const role = S.roles[rkey];
-    const ctx = makeCtx(game, rkey);
-    const unlockKey = "unlock:" + code + ":" + norm(pname);
-    const unlocked = new Set(store.get(unlockKey, []));
-    const tabs = [["role", "Rolle"]].concat(ACTS).concat([["prep", "Kostüm & Requisiten"], ["guests", "Gäste"], ["rules", "Regeln"]]);
-    let current = store.get("tab:" + code, "role");
-    if (!tabs.some((t) => t[0] === current)) current = "role";
+    const ctx = makeCtx(rkey);
+    const isMaster = norm(pname) === norm(S.master);
 
     shell(`
-      <div class="cover" id="cover"><div><div class="crest">⛳</div><p>Geheime Rollenkarte von</p><h2>${esc(pname)}</h2><button class="btn gold" id="open">Antippen zum Öffnen</button><p class="hint">Achte darauf, dass niemand mitliest.</p></div></div>
+      <div class="cover gone" id="cover"><div><div class="crest">⛳</div><p>Geheime Rollenkarte von</p><h2>${esc(pname)}</h2><button class="btn gold" id="open">Antippen zum Öffnen</button></div></div>
       <section class="rolehead">
-        <p class="small">Gespielt von ${esc(pname)}</p>
+        <p class="small">${esc(pname)}${isMaster ? " · Spielleitung" : ""}</p>
         <h1>${tpl("{me.name}", ctx)}</h1>
         <p class="job">${tpl("{me.job}", ctx)}</p>
       </section>
-      <nav class="tabs" id="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === current ? "on" : ""}">${(ACTS.some((a) => a[0] === k) && !unlocked.has(k)) ? "🔒 " : ""}${l}</button>`).join("")}</nav>
+      <div id="status"></div>
+      <nav class="tabs" id="tabs"></nav>
       <section class="card content" id="content"></section>
-      <div class="btnrow center"><button class="btn ghost small" id="hide">🙈 Verstecken</button><a class="btn ghost small" href="#g=${code}&v=narrator">Erzähler-Modus</a><button class="btn ghost small" id="logout">Anderer Name</button></div>
-    `, { homeHref: "#g=" + code });
+      <div class="btnrow center"><button class="btn ghost small" id="hide">🙈 Verstecken</button><button class="btn ghost small" id="logout">Abmelden</button></div>`);
 
-    const cover = $("#cover");
-    $("#open").onclick = () => cover.classList.add("gone");
-    $("#hide").onclick = () => { cover.classList.remove("gone"); window.scrollTo(0, 0); };
-    $("#logout").onclick = () => { if (confirm("Abmelden und einen anderen Namen eingeben?")) { store.del("me:" + code); viewLogin(game, code); } };
+    $("#open").onclick = () => $("#cover").classList.add("gone");
+    $("#hide").onclick = () => { $("#cover").classList.remove("gone"); window.scrollTo(0, 0); };
+    $("#logout").onclick = () => { if (confirm("Abmelden? (Nur nötig, wenn du dich vertippt hast.)")) { store.del(P + "me"); store.del(P + "welcomed"); live.es.forEach((e) => e.close()); viewLogin(); } };
 
-    function drawTab() {
-      store.set("tab:" + code, current);
-      app.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.t === current));
+    function tabs() {
+      const ai = actIdx(live.act);
+      const t = [];
+      if (isMaster) t.push(["lead", "🎬 Spielleitung"]);
+      t.push(["role", "Meine Rolle"], ["look", "Outfit & Mitbringen"]);
+      ACTS.forEach((a, i) => { if (i <= ai) t.push([a, a === "sol" ? "Auflösung" : S.actTitles[a].split(" – ")[0]]); });
+      const unread = live.inbox.filter((m) => !live.seen.has(m.id)).length;
+      t.push(["msg", "Nachrichten" + (unread ? ` (${unread})` : "")], ["guests", "Gäste"], ["rules", "Regeln"]);
+      return t;
+    }
+
+    function drawStatus() {
+      const ai = actIdx(live.act);
+      const pushOk = store.get(P + "pushok", false);
+      let h = "";
+      if (ai < 0) h = `<div class="status wait"><b>Das Spiel hat noch nicht begonnen.</b> Nick startet es am Abend – du bekommst dann eine Nachricht. Bis dahin: Rolle lesen, Outfit planen, Requisiten drucken.</div>`;
+      else h = `<div class="status on"><span class="dot"></span> Jetzt läuft: <b>${esc(S.actTitles[live.act])}</b>${live.act !== "sol" ? ` <button class="linkbtn" data-goto="${live.act}">Aufgaben ansehen →</button>` : ""}</div>`;
+      if (live.ok === false) h += `<div class="status warn">Keine Verbindung zur Spielsteuerung. <button class="linkbtn" id="retry">Nochmals versuchen</button></div>`;
+      if (!pushOk) h += `<div class="status push">🔔 <b>Push-Nachrichten noch nicht eingerichtet.</b> <button class="linkbtn" data-goto="msg">Jetzt einrichten →</button></div>`;
+      $("#status").innerHTML = h;
+      app.querySelectorAll("[data-goto]").forEach((b) => b.onclick = () => { ui.current = b.dataset.goto; draw(); });
+      const r = $("#retry"); if (r) r.onclick = () => startLive(pname);
+    }
+
+    function draw() {
+      const list = tabs();
+      if (!list.some((t) => t[0] === ui.current)) ui.current = "role";
+      store.set(P + "tab", ui.current);
+      $("#tabs").innerHTML = list.map(([k, l]) => `<button data-t="${k}" class="${k === ui.current ? "on" : ""}">${l}</button>`).join("");
+      app.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => { ui.current = b.dataset.t; draw(); b.scrollIntoView && b.scrollIntoView({ inline: "center", block: "nearest" }); });
+      drawStatus();
       const c = $("#content");
-      const isAct = ACTS.find((a) => a[0] === current);
-      if (isAct && !unlocked.has(current)) {
-        c.innerHTML = `<div class="locked"><div class="big">🔒</div><h2>${isAct[1]}</h2><p>Öffne diesen Teil erst, wenn der Erzähler sagt: <em>„Öffnet jetzt ${isAct[1]}.“</em></p><button class="btn gold" id="unlock">${isAct[1]} öffnen</button></div>`;
-        $("#unlock").onclick = () => {
-          if (!confirm(`Hat der Erzähler ${isAct[1]} freigegeben?`)) return;
-          unlocked.add(current); store.set(unlockKey, [...unlocked]);
-          const b = app.querySelector(`#tabs button[data-t="${current}"]`); if (b) b.textContent = isAct[1];
-          drawTab();
-        };
+      const k = ui.current;
+      if (k === "lead") return drawLead(c);
+      if (ACTS.includes(k)) {
+        if (k === "sol") { c.innerHTML = render(S.narrator.solution, ctx); return; }
+        c.innerHTML = `<p class="kicker">${esc(S.actTitles[k])}</p><h2>Deine Aufgaben</h2>` + render(role.acts[k], ctx) + `<p class="hint">Den Erzähltext liest Nick vor.</p>`;
         return;
       }
-      if (isAct) {
-        c.innerHTML = `<h2>${isAct[1]} – deine Aufgaben</h2>` + render(role.acts[current], ctx) +
-          `<p class="hint">Den Erzähltext zu diesem Akt liest der Erzähler vor.</p>`;
-        return;
-      }
-      if (current === "role") {
-        c.innerHTML = render(role.intro, ctx) + (role.snob ? "<hr><h3>Worüber du lästerst</h3>" + render(role.snob, ctx) : "") + "<hr>" + render(role.secrets, ctx) + "<hr>" + render(role.timeline, ctx) + "<hr>" + render(role.know, ctx) + (role.side ? "<hr><div class=\"side\">" + render(role.side, ctx) + "</div>" : "") +
-          `<hr><p class="hint">Deine Aufgaben für den Abend findest du in den Reitern <b>Akt 1–3</b> und <b>Finale</b> – öffne sie erst, wenn der Erzähler es sagt.</p>`;
-      } else if (current === "prep") {
-        c.innerHTML = `<h2>Kostüm</h2>` + render(role.costume, ctx) +
-          `<h2>Requisiten</h2><p>Druck diese Dokumente aus und bring sie mit. ${tpl(role.propNote || "", ctx)}</p>` +
+      if (k === "role") {
+        c.innerHTML = render(role.intro, ctx) + (role.snob ? "<hr><h3>Worüber du lästerst</h3>" + render(role.snob, ctx) : "") +
+          "<hr>" + render(role.secrets, ctx) + "<hr>" + render(role.timeline, ctx) + "<hr>" + render(role.know, ctx) +
+          (role.side ? `<hr><div class="side">${render(role.side, ctx)}</div>` : "") +
+          `<hr><p class="hint">Deine Aufgaben für die einzelnen Akte erscheinen hier als neue Reiter, sobald Nick den Akt startet.</p>`;
+      } else if (k === "look") {
+        c.innerHTML = `<h2>So siehst du aus</h2>` + render(role.costume, ctx) +
+          `<h2>Das bringst du mit</h2><ul class="bring">${(S.bring[rkey] || []).map((b) => `<li>${inline(tpl(b, ctx))}</li>`).join("")}</ul>` +
+          `<h2>Requisiten zum Ausdrucken</h2><p>${tpl(role.propNote || "", ctx)}</p>` +
           `<div class="props">${role.props.map((id) => `<figure><figcaption>${esc(S.props[id].title)}</figcaption>${tpl(S.props[id].html, ctx)}</figure>`).join("")}</div>` +
-          `<button class="btn gold" id="print">🖨️ Requisiten drucken</button>`;
+          `<div class="btnrow"><button class="btn gold" id="print">🖨️ Requisiten drucken</button><button class="btn" id="rewelcome">Willkommensfenster nochmals zeigen</button></div>`;
         $("#print").onclick = () => printProps(role.props, ctx);
-      } else if (current === "guests") {
-        c.innerHTML = guestList(game, ctx);
-      } else if (current === "rules") {
+        $("#rewelcome").onclick = showWelcome;
+      } else if (k === "msg") {
+        drawMessages(c);
+      } else if (k === "guests") {
+        c.innerHTML = guestList(ctx);
+      } else if (k === "rules") {
         c.innerHTML = render(S.rules, ctx);
       }
     }
-    app.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => { current = b.dataset.t; drawTab(); b.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" }); });
-    drawTab();
+
+    function drawMessages(c) {
+      const mine = topicOf(pname);
+      const pushOk = store.get(P + "pushok", false);
+      const msgs = live.inbox.slice().reverse();
+      msgs.forEach((m) => live.seen.add(m.id)); store.set(P + "seen", [...live.seen]);
+      c.innerHTML = `<h2>Geheime Nachrichten</h2>` +
+        (msgs.length ? msgs.map((m) => `<div class="msg"><div class="mt">${esc(m.title || "")}<span>${new Date(m.time * 1000).toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit" })}</span></div><div>${esc(m.message || "")}</div></div>`).join("")
+          : `<p class="hint">Noch keine Nachrichten. Während des Abends kann Nick dir hier (und per Push) geheime Anweisungen schicken.</p>`) +
+        `<hr><details ${pushOk ? "" : "open"} class="pushsetup"><summary>🔔 Push-Nachrichten einrichten${pushOk ? " ✓" : ""}</summary>
+          <p>Damit dein Handy auch in der Tasche klingelt, wenn es weitergeht:</p>
+          <ol>
+            <li>Lade die kostenlose App <b>ntfy</b>: <a href="https://apps.apple.com/app/ntfy/id1625396347" target="_blank" rel="noopener">iPhone</a> · <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener">Android</a></li>
+            <li>Öffne ntfy, erlaube Mitteilungen und tippe auf <b>+</b> (Thema abonnieren).</li>
+            <li>Füge diesen Themennamen ein (Server: ntfy.sh, so lassen):<div class="linkbox"><input readonly value="${esc(mine)}" id="topic"><button class="btn small" id="copyt">Kopieren</button></div></li>
+            <li>Tippe hier auf <b>Test-Push</b>. Kommt die Nachricht an, bist du bereit.</li>
+          </ol>
+          <div class="btnrow"><button class="btn" id="testpush">Test-Push senden</button><button class="btn gold" id="pushdone">Hat geklappt ✓</button></div>
+          <p class="hint">Ohne App funktioniert es auch: Solange diese Seite offen ist, schaltet sie automatisch um und macht einen Ton.</p>
+        </details>`;
+      $("#copyt").onclick = () => copy(mine, $("#copyt"));
+      $("#testpush").onclick = async (e) => {
+        const b = e.target; b.disabled = true;
+        try { await publish(mine, "⛳ Test erfolgreich", "Push funktioniert. Wir sehen uns im Seegarten!", { tags: ["test"] }); b.textContent = "Gesendet ✓"; }
+        catch (x) { b.textContent = "Fehler – Internet?"; }
+        setTimeout(() => { b.disabled = false; b.textContent = "Test-Push senden"; }, 3000);
+      };
+      $("#pushdone").onclick = () => { store.set(P + "pushok", true); draw(); };
+      drawStatus();
+    }
+
+    // ---------- Spielleitung (nur Nick) ----------
+    function drawLead(c) {
+      const N = S.narrator; const nctx = makeCtx(null);
+      const ai = actIdx(live.act);
+      const next = ai + 1 < ACTS.length ? ACTS[ai + 1] : null;
+      const nextLabel = { a1: "▶ Spiel starten", a2: "▶ Akt 2 starten", a3: "▶ Akt 3 starten", fin: "▶ Finale starten", sol: "🔓 Auflösung freigeben" }[next];
+      const sent = new Set(store.get(P + "sentEvents", []));
+      const nprop = (id) => `<figure class="props"><figcaption>Requisit: ${esc(S.props[id].title)}</figcaption>${tpl(S.props[id].html, nctx)}</figure><button class="btn small" data-print="${id}">🖨️ Drucken</button>`;
+      const sec = (title, body, open) => `<details class="nsec" ${open ? "open" : ""}><summary>${title}</summary><div class="nbody">${body}</div></details>`;
+      const readFor = { a1: N.prolog + "\n\n---\n\n" + N.a1, a2: N.a2, a3: N.a3, fin: N.fin, sol: N.solution };
+      const props = { a1: "chat", a2: "health", a3: "redekarte" };
+      const events = S.events.filter((e) => e.to.some((r) => makeCtx().present.has(r)));
+      const who = (e) => e.to.filter((r) => nctx.present.has(r)).map((r) => nctx.player[r]).join(" & ");
+
+      c.innerHTML = `
+        <h2>Spielleitung</h2>
+        <div class="lead-state">Status: <b>${ai < 0 ? "Noch nicht gestartet" : esc(S.actTitles[live.act])}</b></div>
+        ${next ? `<button class="btn gold big" id="advance">${nextLabel}</button>` : `<p>Alles freigegeben. Prost Neujahr! 🍾</p>`}
+        <p class="hint">Alle Handys bekommen eine Push-Nachricht und schalten automatisch um.</p>
+        <div id="leadmsg" class="err"></div>
+
+        <h3>Jetzt vorlesen</h3>
+        ${ai < 0 ? `<p class="hint">Sobald du startest, erscheinen hier Prolog und Erzähltext von Akt 1.</p>` :
+          `<div class="readbox">${live.act === "sol" ? render(N.solution, nctx) : render(readFor[live.act], nctx) + (props[live.act] ? nprop(props[live.act]) : "")}</div>`}
+
+        <h3>Geheime Ereignisse</h3>
+        <p class="hint">Löst eine Push-Nachricht an einzelne Spieler aus. Du siehst nur, <b>wer</b> sie bekommt – nicht, was drinsteht.</p>
+        <div class="events">${events.map((e) => `<div class="ev ${sent.has(e.id) ? "done" : ""}"><div><b>${esc(e.label)}</b><br><small>${esc(S.actTitles[e.act].split(" – ")[0])} · an ${esc(who(e))}</small></div><button class="btn small ${sent.has(e.id) ? "ghost" : ""}" data-ev="${e.id}">${sent.has(e.id) ? "Nochmals" : "Senden"}</button></div>`).join("")}</div>
+
+        <h3>Eigene Nachricht</h3>
+        <div class="who">${ROSTER.map(([n]) => `<label><input type="checkbox" value="${esc(n)}" class="rcpt"> ${esc(n)}</label>`).join("")}</div>
+        <div class="btnrow"><button class="btn small ghost" id="selall">Alle auswählen</button></div>
+        <textarea id="ctext" rows="3" placeholder="z.B. Alle an den Tisch – das Dessert ist da!"></textarea>
+        <button class="btn" id="csend">Nachricht senden</button>
+
+        <h3>Vorbereitung & Ablauf</h3>
+        ${sec("📖 So funktioniert die Spielleitung", render(N.howto, nctx))}
+        ${sec("⏱️ Ablauf des Abends", render(N.schedule, nctx))}
+        ${sec("✅ Checkliste", render(S.hostGuide, nctx))}
+        ${sec("📚 Alle Erzähltexte im Voraus", sec("Prolog", render(N.prolog, nctx)) + sec(S.actTitles.a1, render(N.a1, nctx) + nprop("chat")) + sec(S.actTitles.a2, render(N.a2, nctx) + nprop("health")) + sec(S.actTitles.a3, render(N.a3, nctx) + nprop("redekarte")) + sec(S.actTitles.fin, render(N.fin, nctx)))}
+        ${sec("👥 Gästeliste", guestList(nctx))}
+        <div class="btnrow" style="margin-top:14px"><button class="btn small ghost" id="reset">Spiel zurücksetzen</button></div>`;
+
+      const msg = (t) => { $("#leadmsg").textContent = t; };
+      app.querySelectorAll("[data-print]").forEach((b) => b.onclick = () => printProps([b.dataset.print], nctx));
+      const adv = $("#advance");
+      if (adv) adv.onclick = async () => {
+        if (!confirm(`${nextLabel.replace(/^\S+ /, "")}? Alle bekommen jetzt eine Nachricht.`)) return;
+        adv.disabled = true; msg("");
+        try {
+          await publish(STATE_TOPIC, "state", "STATE:" + next, { priority: 1 });
+          const title = next === "sol" ? "🔓 Die Auflösung" : next === "a1" ? "⛳ Das Spiel beginnt!" : "⛳ " + S.actTitles[next];
+          const text = next === "sol" ? "Die Auflösung ist freigegeben. Du kannst sie in der App nachlesen." : next === "a1" ? "Etwas Schreckliches ist passiert … Alle an den Tisch! In der App ist Akt 1 freigeschaltet." : "Alle zurück an den Tisch! Neue Aufgaben warten in der App.";
+          await Promise.all(ROSTER.map(([n]) => publish(topicOf(n), title, text, { tags: ["act"] }).catch(() => {})));
+          setAct(next, false);
+        } catch (e) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); adv.disabled = false; }
+      };
+      app.querySelectorAll("[data-ev]").forEach((b) => b.onclick = async () => {
+        const e = S.events.find((x) => x.id === b.dataset.ev);
+        if (!confirm(`„${e.label}“ an ${who(e)} senden?`)) return;
+        b.disabled = true;
+        try {
+          await Promise.all(e.to.filter((r) => nctx.present.has(r)).map((r) => publish(topicOf(nctx.player[r]), e.title, plain(e.text, makeCtx(r)), { tags: ["secret"] })));
+          sent.add(e.id); store.set(P + "sentEvents", [...sent]); drawLead(c);
+        } catch (x) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); b.disabled = false; }
+      });
+      $("#selall").onclick = () => app.querySelectorAll(".rcpt").forEach((x) => x.checked = true);
+      $("#csend").onclick = async () => {
+        const to = [...app.querySelectorAll(".rcpt:checked")].map((x) => x.value); const text = $("#ctext").value.trim();
+        if (!to.length || !text) return msg("Bitte Empfänger auswählen und Text eingeben.");
+        $("#csend").disabled = true;
+        try { await Promise.all(to.map((n) => publish(topicOf(n), "📣 Nachricht von der Spielleitung", text, { tags: ["custom"] }))); $("#ctext").value = ""; msg(""); $("#csend").textContent = "Gesendet ✓"; }
+        catch (x) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); }
+        setTimeout(() => { $("#csend").disabled = false; $("#csend").textContent = "Nachricht senden"; }, 2000);
+      };
+      $("#reset").onclick = async () => {
+        if (!confirm("Spiel zurücksetzen? Alle Akte werden wieder gesperrt.")) return;
+        try { await publish(STATE_TOPIC, "state", "STATE:0", { priority: 1 }); store.del(P + "sentEvents"); setAct("0", false); } catch (e) { msg("Zurücksetzen fehlgeschlagen."); }
+      };
+    }
+
+    ui.redraw = draw;
+    draw();
   }
 
-  function guestList(game, ctx) {
+  function guestList(ctx) {
     const order = S.roleOrder.filter((k) => ctx.present.has(k));
-    return `<h2>Die Gästeliste</h2><p>Das wissen alle voneinander. In dieser Reihenfolge stellt ihr euch in Akt 1 vor.</p>
+    return `<h2>Die Gästeliste</h2><p>Das wissen alle voneinander.</p>
       <div class="victim">${render(S.victim, ctx)}</div>
       <ol class="guests">${order.map((k) => `<li><div class="gname">${tpl("{" + k + "}", ctx)} <span class="gjob">${tpl("{" + k + ".job}", ctx)}</span></div>
         <div class="gby">gespielt von ${esc(ctx.player[k])}</div><div class="gpub">${render(S.roles[k].pub, ctx)}</div></li>`).join("")}</ol>`;
   }
 
-  // ---------- Erzähler ----------
-  function viewNarrator(game, code) {
-    const ctx = makeCtx(game);
-    const N = S.narrator;
-    const solKey = "sol:" + code;
-    const nprop = (id) => `<figure class="props"><figcaption>Requisit: ${esc(S.props[id].title)}</figcaption>${tpl(S.props[id].html, ctx)}</figure><button class="btn small" data-print="${id}">🖨️ Drucken</button>`;
-    const sec = (id, title, body, open) => `<details class="nsec" ${open ? "open" : ""} id="${id}"><summary>${title}</summary><div class="nbody">${body}</div></details>`;
-    shell(`
-      <section class="rolehead narr"><p class="small">Für die Person, die vorliest</p><h1>Erzähler-Modus</h1><p class="job">Spoilerfrei – bis auf die gesperrte Auflösung</p></section>
-      <section class="card">
-        ${sec("n0", "📖 So funktioniert's", render(N.howto, ctx), true)}
-        ${sec("n1", "⏱️ Ablauf des Abends", render(N.schedule, ctx))}
-        ${sec("n2", "🎭 Prolog", render(N.prolog, ctx))}
-        ${sec("n3", "🔎 Akt 1 – Bogey im Trophäenraum", render(N.a1, ctx) + nprop("chat"))}
-        ${sec("n4", "⌚ Akt 2 – Das Herz lügt nicht", render(N.a2, ctx) + nprop("health"))}
-        ${sec("n5", "📜 Akt 3 – Luftschlösser", render(N.a3, ctx) + nprop("redekarte"))}
-        ${sec("n6", "🍾 Finale – Mitternacht naht", render(N.fin, ctx))}
-        ${sec("n7", "👥 Gästeliste", guestList(game, ctx))}
-        ${sec("n8", "📏 Regeln", render(S.rules, ctx))}
-      </section>
-      <section class="card solution" id="sol"></section>
-      <div class="btnrow center"><a class="btn ghost small" href="#g=${code}">← Zu meiner Rolle</a></div>
-    `, { homeHref: "#g=" + code });
-    app.querySelectorAll("[data-print]").forEach((b) => b.onclick = () => printProps([b.dataset.print], ctx));
-    function drawSol() {
-      const el = $("#sol");
-      if (store.get(solKey, false)) {
-        el.innerHTML = render(N.solution, ctx) + `<button class="btn ghost small" id="relock">Wieder sperren</button>`;
-        $("#relock").onclick = () => { store.del(solKey); drawSol(); };
-      } else {
-        el.innerHTML = `<div class="locked"><div class="big">🔒</div><h2>Die Auflösung</h2><p>Erst öffnen, wenn <b>alle abgestimmt</b> haben und die Person mit den meisten Stimmen ihre letzten Worte gesprochen hat.</p><input type="text" id="solin" placeholder='Zum Öffnen „AUFLÖSEN“ eintippen' autocomplete="off"><button class="btn gold" id="solbtn">Auflösung öffnen</button></div>`;
-        $("#solbtn").onclick = () => {
-          if (norm($("#solin").value) !== norm("AUFLÖSEN") && norm($("#solin").value) !== "aufloesen") { $("#solin").focus(); return; }
-          store.set(solKey, true); drawSol();
-        };
-      }
-    }
-    drawSol();
+  function copy(text, btn) {
+    const done = () => { const t = btn.textContent; btn.textContent = "Kopiert ✓"; setTimeout(() => (btn.textContent = t), 1500); };
+    const fb = () => { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); done(); } catch (e) {} ta.remove(); };
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, fb); else fb();
   }
 
-  // ---------- Drucken ----------
   function printProps(ids, ctx) {
     const p = $("#print");
     p.innerHTML = ids.map((id) => `<div class="pp"><h3>${esc(S.props[id].title)}</h3>${tpl(S.props[id].html, ctx)}</div>`).join("");
@@ -465,5 +461,5 @@
     setTimeout(() => { window.print(); setTimeout(() => document.body.classList.remove("printing"), 500); }, 100);
   }
 
-  route();
+  start();
 })();
