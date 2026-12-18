@@ -1,4 +1,4 @@
-/* Letzter Abschlag – Krimidinner-App für einen Abend (statisch + ntfy.sh für Live-Steuerung & Push) */
+/* Letzter Abschlag – Krimidinner-App für einen Abend (statisch + öffentliche ntfy-Server für die Live-Steuerung) */
 (function () {
   "use strict";
   const K = "Seegarten-2026-Abschlag";
@@ -79,47 +79,59 @@
   }
   const render = (s, ctx) => md(tpl(s, ctx));
 
-  // ---------- Live-Steuerung über ntfy.sh ----------
+  // ---------- Live-Steuerung über zwei öffentliche ntfy-Server (einer als Reserve) ----------
+  const SERVERS = ["https://ntfy.envs.net", "https://ntfy.adminforge.de"];
   const ACTS = ["a1", "a2", "a3", "fin", "sol"];
   const actIdx = (a) => ACTS.indexOf(a); // -1 = noch nicht gestartet
   const BASE = S.ntfyBase + (/[?&]test\b/.test(location.search) ? "-test" : ""); // ?test = eigener Testkanal
   const STATE_TOPIC = BASE + "-state";
   const topicOf = (name) => BASE + "-" + slug(name);
-  const live = { act: store.get(P + "act", "0"), ok: null, inbox: [], seen: new Set(store.get(P + "seen", [])), es: [] };
+  const live = { act: store.get(P + "act", "0"), ok: null, inbox: [], seen: new Set(store.get(P + "seen", [])), es: [], stateT: 0 };
+  const uid = () => "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-  async function publish(topic, title, message, extra) {
-    const o = Object.assign({ title, message, priority: 4, click: location.href.split("#")[0] }, extra || {});
-    if (Array.isArray(o.tags)) o.tags = o.tags.join(",");
-    const q = Object.keys(o).map((k) => k + "=" + encodeURIComponent(o[k])).join("&");
-    const r = await fetch(`${S.ntfyServer}/${topic}/publish?${q}`, { cache: "no-store" });
-    if (!r.ok) throw new Error("ntfy " + r.status);
+  // Jede Nachricht trägt eine eigene ID (Tag "u…"), damit sie trotz zwei Servern nur einmal zählt.
+  function normMsg(m) {
+    const u = (m.tags || []).find((t) => /^u[a-z0-9]{6,}$/.test(t));
+    return { id: u || m.id, time: m.time, title: m.title || "", message: m.message || "", tags: m.tags || [] };
+  }
+  async function publish(topic, title, message, tags) {
+    const body = JSON.stringify({ topic, title, message, tags: [uid()].concat(tags || []) });
+    const res = await Promise.allSettled(SERVERS.map((s) => fetch(s + "/", { method: "POST", body, cache: "no-store" }).then((r) => { if (!r.ok) throw new Error(r.status); })));
+    if (!res.some((r) => r.status === "fulfilled")) throw new Error("kein Server erreichbar");
   }
   async function poll(topic) {
-    const r = await fetch(`${S.ntfyServer}/${topic}/json?poll=1&since=all`, { cache: "no-store" });
-    if (!r.ok) throw new Error("ntfy " + r.status);
-    return (await r.text()).split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch (e) { return null; } }).filter((m) => m && m.event === "message");
+    const res = await Promise.allSettled(SERVERS.map((s) => fetch(`${s}/${topic}/json?poll=1&since=all`, { cache: "no-store" })
+      .then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); })));
+    if (!res.some((r) => r.status === "fulfilled")) throw new Error("kein Server erreichbar");
+    const seen = new Map();
+    res.forEach((r) => { if (r.status !== "fulfilled") return;
+      r.value.split("\n").filter(Boolean).forEach((l) => { try { const m = JSON.parse(l); if (m.event === "message") { const n = normMsg(m); if (!seen.has(n.id)) seen.set(n.id, n); } } catch (e) {} }); });
+    return [...seen.values()].sort((a, b) => a.time - b.time);
   }
   function subscribe(topic, onMsg, since) {
-    try {
-      const es = new EventSource(`${S.ntfyServer}/${topic}/sse?since=${since || "all"}`);
-      es.onmessage = (e) => { try { const m = JSON.parse(e.data); if (m.event === "message") onMsg(m); } catch (x) {} };
-      live.es.push(es);
-    } catch (e) {}
+    SERVERS.forEach((s) => {
+      try {
+        const es = new EventSource(`${s}/${topic}/sse?since=${since}`);
+        es.onmessage = (e) => { try { const m = JSON.parse(e.data); if (m.event === "message") onMsg(normMsg(m)); } catch (x) {} };
+        live.es.push(es);
+      } catch (e) {}
+    });
   }
   function stateFrom(msgs) {
-    let st = null;
-    msgs.forEach((m) => { if (/^STATE:/.test(m.message || "")) st = m.message.slice(6); });
-    return st;
+    let st = null, t = 0;
+    msgs.forEach((m) => { if (/^STATE:/.test(m.message) && m.time >= t) { st = m.message.slice(6); t = m.time; } });
+    return st === null ? null : { st, t };
   }
   function setAct(a, fromLive) {
     if (a === null || a === undefined) return;
     const changed = a !== live.act;
     live.act = a; store.set(P + "act", a);
     if (changed && fromLive) {
-      if (actIdx(a) >= 0) { alertUser(); if (ui.current !== "lead") ui.current = a; }
+      if (actIdx(a) >= 0) { alertUser(); toast("⛳ " + (S.actTitles[a] || ""), a === "sol" ? "Die Auflösung ist freigegeben." : "Alle an den Tisch! Neue Aufgaben sind freigeschaltet."); if (ui.current !== "lead") ui.current = a; }
     }
     if (ui.redraw) ui.redraw();
   }
+  function onState(m) { const s = stateFrom([m]); if (s && s.t >= live.stateT) { live.stateT = s.t; setAct(s.st, true); } }
 
   // Ton & Vibration
   let audioCtx = null;
@@ -146,28 +158,29 @@
     setTimeout(() => t.classList.add("in"), 20); setTimeout(() => { t.classList.remove("in"); setTimeout(() => t.remove(), 400); }, 9000);
   }
 
+  function addInbox(m, notify) {
+    if (m.tags.includes("act") || live.inbox.some((x) => x.id === m.id)) return;
+    live.inbox.push(m);
+    if (notify) { alertUser(); toast(m.title, m.message); }
+    if (ui.redraw) ui.redraw();
+  }
+  async function refresh(name, notify) {
+    const sm = await poll(STATE_TOPIC);
+    const s = stateFrom(sm);
+    if (!s) setAct("0", false); // leerer Kanal (Server speichern 12 h) = noch nicht gestartet
+    else if (s.t >= live.stateT) { live.stateT = s.t; setAct(s.st, notify); }
+    if (name) (await poll(topicOf(name))).forEach((m) => addInbox(m, notify));
+  }
   async function startLive(name) {
     live.es.forEach((e) => e.close()); live.es = [];
-    let sinceS = "all";
-    try {
-      const sm = await poll(STATE_TOPIC);
-      setAct(stateFrom(sm) || "0", false); live.ok = true; // leerer Kanal (ntfy speichert 12 h) = noch nicht gestartet
-      if (sm.length) sinceS = sm[sm.length - 1].id;
-    } catch (e) { live.ok = false; }
-    subscribe(STATE_TOPIC, (m) => { const st = stateFrom([m]); if (st !== null) setAct(st, true); }, sinceS);
-    if (name) {
-      const mine = topicOf(name);
-      let sinceM = "all";
-      try { const pm = await poll(mine); live.inbox = pm.filter((m) => !(m.tags || []).includes("act")); if (pm.length) sinceM = pm[pm.length - 1].id; } catch (e) {}
-      subscribe(mine, (m) => {
-        if ((m.tags || []).includes("act")) return; // Akt-Wechsel kommt über den State-Kanal
-        if (live.inbox.some((x) => x.id === m.id)) return;
-        live.inbox.push(m); alertUser(); toast(m.title, m.message);
-        if (ui.redraw) ui.redraw();
-      }, sinceM);
-      if (ui.redraw) ui.redraw();
-    }
+    const since = Math.floor(Date.now() / 1000) - 5; // kleine Überlappung, Doppelte werden gefiltert
+    try { await refresh(name, false); live.ok = true; } catch (e) { live.ok = false; }
+    subscribe(STATE_TOPIC, onState, since);
+    if (name) subscribe(topicOf(name), (m) => addInbox(m, true), since);
+    if (ui.redraw) ui.redraw();
   }
+  // Sicherheitsnetz: alle 20 s nachschauen (falls das Handy die Verbindung still gekappt hat)
+  setInterval(() => { if (ui.me && !document.hidden) refresh(ui.me[0], true).then(() => { if (live.ok === false) { live.ok = true; if (ui.redraw) ui.redraw(); } }).catch(() => {}); }, 20000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && ui.me) startLive(ui.me[0]); });
 
   // ---------- App ----------
@@ -277,12 +290,10 @@
 
     function drawStatus() {
       const ai = actIdx(live.act);
-      const pushOk = store.get(P + "pushok", false);
       let h = "";
-      if (ai < 0) h = `<div class="status wait"><b>Das Spiel hat noch nicht begonnen.</b> Nick startet es am Abend – du bekommst dann eine Nachricht. Bis dahin: Rolle lesen, Outfit planen, Requisiten drucken.</div>`;
+      if (ai < 0) h = `<div class="status wait"><b>Das Spiel hat noch nicht begonnen.</b> Nick startet es am Abend – diese Seite schaltet dann von selbst um (mit Ton). Am Abend einfach offen lassen. Bis dahin: Rolle lesen, Outfit planen, Requisiten drucken.</div>`;
       else h = `<div class="status on"><span class="dot"></span> Jetzt läuft: <b>${esc(S.actTitles[live.act])}</b>${live.act !== "sol" ? ` <button class="linkbtn" data-goto="${live.act}">Aufgaben ansehen →</button>` : ""}</div>`;
       if (live.ok === false) h += `<div class="status warn">Keine Verbindung zur Spielsteuerung. <button class="linkbtn" id="retry">Nochmals versuchen</button></div>`;
-      if (!pushOk) h += `<div class="status push">🔔 <b>Push-Nachrichten noch nicht eingerichtet.</b> <button class="linkbtn" data-goto="msg">Jetzt einrichten →</button></div>`;
       $("#status").innerHTML = h;
       app.querySelectorAll("[data-goto]").forEach((b) => b.onclick = () => { ui.current = b.dataset.goto; draw(); });
       const r = $("#retry"); if (r) r.onclick = () => startLive(pname);
@@ -326,32 +337,12 @@
     }
 
     function drawMessages(c) {
-      const mine = topicOf(pname);
-      const pushOk = store.get(P + "pushok", false);
       const msgs = live.inbox.slice().reverse();
       msgs.forEach((m) => live.seen.add(m.id)); store.set(P + "seen", [...live.seen]);
       c.innerHTML = `<h2>Geheime Nachrichten</h2>` +
         (msgs.length ? msgs.map((m) => `<div class="msg"><div class="mt">${esc(m.title || "")}<span>${new Date(m.time * 1000).toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit" })}</span></div><div>${esc(m.message || "")}</div></div>`).join("")
-          : `<p class="hint">Noch keine Nachrichten. Während des Abends kann Nick dir hier (und per Push) geheime Anweisungen schicken.</p>`) +
-        `<hr><details ${pushOk ? "" : "open"} class="pushsetup"><summary>🔔 Push-Nachrichten einrichten${pushOk ? " ✓" : ""}</summary>
-          <p>Damit dein Handy auch in der Tasche klingelt, wenn es weitergeht:</p>
-          <ol>
-            <li>Lade die kostenlose App <b>ntfy</b>: <a href="https://apps.apple.com/app/ntfy/id1625396347" target="_blank" rel="noopener">iPhone</a> · <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener">Android</a></li>
-            <li>Öffne ntfy, erlaube Mitteilungen und tippe auf <b>+</b> (Thema abonnieren).</li>
-            <li>Füge diesen Themennamen ein (Server: ntfy.sh, so lassen):<div class="linkbox"><input readonly value="${esc(mine)}" id="topic"><button class="btn small" id="copyt">Kopieren</button></div></li>
-            <li>Tippe hier auf <b>Test-Push</b>. Kommt die Nachricht an, bist du bereit.</li>
-          </ol>
-          <div class="btnrow"><button class="btn" id="testpush">Test-Push senden</button><button class="btn gold" id="pushdone">Hat geklappt ✓</button></div>
-          <p class="hint">Ohne App funktioniert es auch: Solange diese Seite offen ist, schaltet sie automatisch um und macht einen Ton.</p>
-        </details>`;
-      $("#copyt").onclick = () => copy(mine, $("#copyt"));
-      $("#testpush").onclick = async (e) => {
-        const b = e.target; b.disabled = true;
-        try { await publish(mine, "⛳ Test erfolgreich", "Push funktioniert. Wir sehen uns im Seegarten!", { tags: ["test"] }); b.textContent = "Gesendet ✓"; }
-        catch (x) { b.textContent = "Fehler – Internet?"; }
-        setTimeout(() => { b.disabled = false; b.textContent = "Test-Push senden"; }, 3000);
-      };
-      $("#pushdone").onclick = () => { store.set(P + "pushok", true); draw(); };
+          : `<p class="hint">Noch keine Nachrichten. Während des Abends kann Nick dir hier geheime Anweisungen schicken – mit Ton und Vibration, solange die Seite offen ist.</p>`) +
+        `<hr><p class="hint">📱 Tipp für den Abend: Lass diese Seite offen und den Ton an. Wenn das Handy gesperrt war, zeigt die Seite beim Entsperren sofort alles Neue an.</p>`;
       drawStatus();
     }
 
@@ -373,7 +364,7 @@
         <h2>Spielleitung</h2>
         <div class="lead-state">Status: <b>${ai < 0 ? "Noch nicht gestartet" : esc(S.actTitles[live.act])}</b></div>
         ${next ? `<button class="btn gold big" id="advance">${nextLabel}</button>` : `<p>Alles freigegeben. Prost Neujahr! 🍾</p>`}
-        <p class="hint">Alle Handys bekommen eine Push-Nachricht und schalten automatisch um.</p>
+        <p class="hint">Alle Handys, auf denen die Seite offen ist, schalten sofort um (Ton + Vibration). Gesperrte Handys zeigen den neuen Akt beim Entsperren.</p>
         <div id="leadmsg" class="err"></div>
 
         <h3>Jetzt vorlesen</h3>
@@ -381,7 +372,7 @@
           `<div class="readbox">${live.act === "sol" ? render(N.solution, nctx) : render(readFor[live.act], nctx) + (props[live.act] ? nprop(props[live.act]) : "")}</div>`}
 
         <h3>Geheime Ereignisse</h3>
-        <p class="hint">Löst eine Push-Nachricht an einzelne Spieler aus. Du siehst nur, <b>wer</b> sie bekommt – nicht, was drinsteht.</p>
+        <p class="hint">Schickt einzelnen Spielern eine geheime Nachricht aufs Handy. Du siehst nur, <b>wer</b> sie bekommt – nicht, was drinsteht.</p>
         <div class="events">${events.map((e) => `<div class="ev ${sent.has(e.id) ? "done" : ""}"><div><b>${esc(e.label)}</b><br><small>${esc(S.actTitles[e.act].split(" – ")[0])} · an ${esc(who(e))}</small></div><button class="btn small ${sent.has(e.id) ? "ghost" : ""}" data-ev="${e.id}">${sent.has(e.id) ? "Nochmals" : "Senden"}</button></div>`).join("")}</div>
 
         <h3>Eigene Nachricht</h3>
@@ -405,10 +396,8 @@
         if (!confirm(`${nextLabel.replace(/^\S+ /, "")}? Alle bekommen jetzt eine Nachricht.`)) return;
         adv.disabled = true; msg("");
         try {
-          await publish(STATE_TOPIC, "state", "STATE:" + next, { priority: 1 });
-          const title = next === "sol" ? "🔓 Die Auflösung" : next === "a1" ? "⛳ Das Spiel beginnt!" : "⛳ " + S.actTitles[next];
-          const text = next === "sol" ? "Die Auflösung ist freigegeben. Du kannst sie in der App nachlesen." : next === "a1" ? "Etwas Schreckliches ist passiert … Alle an den Tisch! In der App ist Akt 1 freigeschaltet." : "Alle zurück an den Tisch! Neue Aufgaben warten in der App.";
-          await Promise.all(ROSTER.map(([n]) => publish(topicOf(n), title, text, { tags: ["act"] }).catch(() => {})));
+          await publish(STATE_TOPIC, "state", "STATE:" + next);
+          live.stateT = Math.floor(Date.now() / 1000);
           setAct(next, false);
         } catch (e) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); adv.disabled = false; }
       };
@@ -417,7 +406,7 @@
         if (!confirm(`„${e.label}“ an ${who(e)} senden?`)) return;
         b.disabled = true;
         try {
-          await Promise.all(e.to.filter((r) => nctx.present.has(r)).map((r) => publish(topicOf(nctx.player[r]), e.title, plain(e.text, makeCtx(r)), { tags: ["secret"] })));
+          await Promise.all(e.to.filter((r) => nctx.present.has(r)).map((r) => publish(topicOf(nctx.player[r]), e.title, plain(e.text, makeCtx(r)), ["secret"])));
           sent.add(e.id); store.set(P + "sentEvents", [...sent]); drawLead(c);
         } catch (x) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); b.disabled = false; }
       });
@@ -426,13 +415,13 @@
         const to = [...app.querySelectorAll(".rcpt:checked")].map((x) => x.value); const text = $("#ctext").value.trim();
         if (!to.length || !text) return msg("Bitte Empfänger auswählen und Text eingeben.");
         $("#csend").disabled = true;
-        try { await Promise.all(to.map((n) => publish(topicOf(n), "📣 Nachricht von der Spielleitung", text, { tags: ["custom"] }))); $("#ctext").value = ""; msg(""); $("#csend").textContent = "Gesendet ✓"; }
+        try { await Promise.all(to.map((n) => publish(topicOf(n), "📣 Nachricht von der Spielleitung", text, ["custom"]))); $("#ctext").value = ""; msg(""); $("#csend").textContent = "Gesendet ✓"; }
         catch (x) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); }
         setTimeout(() => { $("#csend").disabled = false; $("#csend").textContent = "Nachricht senden"; }, 2000);
       };
       $("#reset").onclick = async () => {
         if (!confirm("Spiel zurücksetzen? Alle Akte werden wieder gesperrt.")) return;
-        try { await publish(STATE_TOPIC, "state", "STATE:0", { priority: 1 }); store.del(P + "sentEvents"); setAct("0", false); } catch (e) { msg("Zurücksetzen fehlgeschlagen."); }
+        try { await publish(STATE_TOPIC, "state", "STATE:0"); store.del(P + "sentEvents"); setAct("0", false); } catch (e) { msg("Zurücksetzen fehlgeschlagen."); }
       };
     }
 
