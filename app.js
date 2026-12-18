@@ -215,7 +215,7 @@
       </section>
       <section class="card">
         <h2>Einchecken</h2>
-        <p>Tipp deinen Vornamen ein. Du erfährst sofort, wer du heute Nacht bist.</p>
+        <p>Tipp deinen Vornamen ein. Du erfährst sofort, wer du am Silvesterabend bist.</p>
         <form id="login"><input type="text" id="name" placeholder="Dein Vorname" autocomplete="off" autocapitalize="words"><button class="btn gold">Einchecken</button></form>
         <p class="err" id="err"></p>
       </section>`);
@@ -239,9 +239,10 @@
     m.innerHTML = `<div class="sheet">
       <div class="crest">⛳</div>
       <p class="kicker">Willkommen im Seegarten, ${esc(pname)}</p>
-      <p class="small">Heute Nacht bist du</p>
+      <p class="small">Am Silvesterabend bist du</p>
       <h1>${tpl("{me.name}", ctx)}</h1>
       <p class="job">${tpl("{me.job}", ctx)}</p>
+      <div class="readcare">📖 <b>Bitte lies alle Texte sorgfältig durch</b> – dieses Fenster, deine ganze Rolle und später jeden Akt. Jedes Detail kann am Abend wichtig werden.</div>
       <div class="pub">${render(role.pub, ctx)}</div>
       <h3>So siehst du aus</h3>${render(role.costume, ctx)}
       <h3>Das bringst du mit</h3>
@@ -311,11 +312,11 @@
       if (k === "lead") return drawLead(c);
       if (ACTS.includes(k)) {
         if (k === "sol") { c.innerHTML = render(S.narrator.solution, ctx); return; }
-        c.innerHTML = `<p class="kicker">${esc(S.actTitles[k])}</p><h2>Deine Aufgaben</h2>` + render(role.acts[k], ctx) + `<p class="hint">Den Erzähltext liest Nick vor.</p>`;
+        c.innerHTML = `<p class="kicker">${esc(S.actTitles[k])}</p><h2>Deine Aufgaben</h2><div class="readcare">📖 Lies deine Aufgaben für diesen Akt <b>sorgfältig und ganz</b> durch, bevor es losgeht.</div>` + render(role.acts[k], ctx) + `<p class="hint">Den Erzähltext liest Nick vor.</p>`;
         return;
       }
       if (k === "role") {
-        c.innerHTML = render(role.intro, ctx) + (role.snob ? "<hr><h3>Worüber du lästerst</h3>" + render(role.snob, ctx) : "") +
+        c.innerHTML = `<div class="readcare">📖 <b>Bitte lies alles sorgfältig durch – am besten mehrmals.</b> Deine Geheimnisse, Lügen und dein Wissen über die anderen sind am Abend entscheidend.</div>` + render(role.intro, ctx) + (role.snob ? "<hr><h3>Worüber du lästerst</h3>" + render(role.snob, ctx) : "") +
           "<hr>" + render(role.secrets, ctx) + "<hr>" + render(role.timeline, ctx) + "<hr>" + render(role.know, ctx) +
           (role.side ? `<hr><div class="side">${render(role.side, ctx)}</div>` : "") +
           `<hr><p class="hint">Deine Aufgaben für die einzelnen Akte erscheinen hier als neue Reiter, sobald Nick den Akt startet.</p>`;
