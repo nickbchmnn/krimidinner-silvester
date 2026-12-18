@@ -178,8 +178,11 @@
   const app = $("#app");
   const ui = { me: null, current: store.get(P + "tab", "role"), redraw: null };
 
+  // Golf-Wappen: Green mit Loch, Fahne und Ball
+  const CREST = `<svg viewBox="0 0 64 64" aria-hidden="true"><defs><clipPath id="cc"><circle cx="32" cy="32" r="32"/></clipPath></defs><g clip-path="url(#cc)"><rect width="64" height="64" fill="#0f3d2e"/><path d="M-4 40 L68 30 L68 36 L-4 46Z M-4 52 L68 42 L68 48 L-4 58Z" fill="#17553f"/><ellipse cx="33" cy="47" rx="23" ry="8" fill="#2e7d4f"/><ellipse cx="37" cy="47" rx="3.4" ry="1.4" fill="#06231a"/><line x1="37" y1="47" x2="37" y2="13" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M37.6 13.5 L53 18.5 L37.6 23.5Z" fill="#d6b26a"/><circle cx="22" cy="45.5" r="3.4" fill="#fff"/><circle cx="21" cy="44.6" r=".5" fill="#ccc"/><circle cx="23" cy="45" r=".5" fill="#ccc"/><circle cx="22" cy="46.8" r=".5" fill="#ccc"/></g></svg>`;
+
   function shell(inner) {
-    app.innerHTML = `<header class="top"><span class="brand"><span class="logo"><img src="icon-180.png?v=7" alt=""></span> ${esc(S.title)}</span></header><main>${inner}</main>
+    app.innerHTML = `<header class="top"><span class="brand"><span class="logo">${CREST}</span> ${esc(S.title)}</span></header><main>${inner}</main>
     <footer class="foot">Golf &amp; Country Club Seegarten · Silvester 2026 · Alle Figuren und Firmen sind frei erfunden.</footer>`;
   }
 
@@ -198,14 +201,14 @@
     ui.redraw = null;
     shell(`
       <section class="hero">
-        <div class="crest"><img src="icon-512.png?v=7" alt=""></div>
+        <div class="crest">${CREST}</div>
         <p class="kicker">Golf &amp; Country Club Seegarten · Silvester 2026</p>
         <h1>${esc(S.title)}</h1>
         <p class="sub">${esc(S.subtitle)}</p>
         <p class="lead">${esc(S.lead)}</p>
       </section>
       <section class="card">
-        <h2>Einchecken</h2>
+        <p class="kicker">Clubhaus · Empfang</p><h2>Einchecken</h2>
         <p>Tipp deinen Vornamen ein. Du erfährst sofort, wer du am Silvesterabend bist.</p>
         <form id="login"><input type="text" id="name" placeholder="Dein Vorname" autocomplete="off" autocapitalize="words"><button class="btn gold">Einchecken</button></form>
         <p class="err" id="err"></p>
@@ -228,7 +231,7 @@
     const [pname, rkey] = ui.me; const role = S.roles[rkey]; const ctx = makeCtx(rkey);
     const m = document.createElement("div"); m.className = "modal";
     m.innerHTML = `<div class="sheet">
-      <div class="crest"><img src="icon-512.png?v=7" alt=""></div>
+      <div class="crest">${CREST}</div>
       <p class="kicker">Willkommen im Seegarten, ${esc(pname)}</p>
       <p class="small">Am Silvesterabend bist du</p>
       <h1>${tpl("{me.name}", ctx)}</h1>
@@ -254,7 +257,7 @@
     const isMaster = norm(pname) === norm(S.master);
 
     shell(`
-      <div class="cover gone" id="cover"><div><div class="crest"><img src="icon-512.png?v=7" alt=""></div><p>Geheime Rollenkarte von</p><h2>${esc(pname)}</h2><button class="btn gold" id="open">Antippen zum Öffnen</button></div></div>
+      <div class="cover gone" id="cover"><div><div class="crest">${CREST}</div><p class="kicker">Scorecard · streng geheim</p><p>Geheime Rollenkarte von</p><h2>${esc(pname)}</h2><button class="btn gold" id="open">Antippen zum Öffnen</button></div></div>
       <section class="rolehead">
         <p class="small">${esc(pname)}${isMaster ? " · Spielleitung" : ""}</p>
         <h1>${tpl("{me.name}", ctx)}</h1>
@@ -275,7 +278,7 @@
       if (isMaster) t.push(["lead", "🎬 Spielleitung"]);
       t.push(["role", "Meine Rolle"], ["look", "Outfit & Mitbringen"]);
       ACTS.forEach((a, i) => { if (i <= ai) t.push([a, a === "sol" ? "Auflösung" : S.actTitles[a].split(" – ")[0]]); });
-      t.push(["guests", "Gäste"], ["rules", "Regeln"]);
+      t.push(["guests", "Startliste"], ["rules", "Platzregeln"]);
       return t;
     }
 
@@ -332,7 +335,7 @@
       const N = S.narrator; const nctx = makeCtx(null);
       const ai = actIdx(live.act);
       const next = ai + 1 < ACTS.length ? ACTS[ai + 1] : null;
-      const nextLabel = { a1: "▶ Spiel starten", a2: "▶ Akt 2 starten", a3: "▶ Akt 3 starten", fin: "▶ Finale starten", sol: "🔓 Auflösung freigeben" }[next];
+      const nextLabel = { a1: "⛳ Abschlag – Spiel starten", a2: "⛳ Akt 2 starten", a3: "⛳ Akt 3 starten", fin: "⛳ Finale starten", sol: "🔓 Auflösung freigeben" }[next];
       const nprop = (id) => `<figure class="props"><figcaption>Requisit: ${esc(S.props[id].title)}</figcaption>${tpl(S.props[id].html, nctx)}</figure><button class="btn small" data-print="${id}">🖨️ Drucken</button>`;
       const sec = (title, body, open) => `<details class="nsec" ${open ? "open" : ""}><summary>${title}</summary><div class="nbody">${body}</div></details>`;
       const readFor = { a1: N.prolog + "\n\n---\n\n" + N.a1, a2: N.a2, a3: N.a3, fin: N.fin, sol: N.solution };
@@ -381,7 +384,7 @@
 
   function guestList(ctx) {
     const order = S.roleOrder.filter((k) => ctx.present.has(k));
-    return `<h2>Die Gästeliste</h2><p>Das wissen alle voneinander.</p>
+    return `<h2>Die Startliste</h2><p>Das wissen alle voneinander.</p>
       <div class="victim">${render(S.victim, ctx)}</div>
       <ol class="guests">${order.map((k) => `<li><div class="gname">${tpl("{" + k + "}", ctx)} <span class="gjob">${tpl("{" + k + ".job}", ctx)}</span></div>
         <div class="gby">gespielt von ${esc(ctx.player[k])}</div><div class="gpub">${render(S.roles[k].pub, ctx)}</div></li>`).join("")}</ol>`;
