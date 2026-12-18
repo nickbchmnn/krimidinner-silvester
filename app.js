@@ -85,8 +85,7 @@
   const actIdx = (a) => ACTS.indexOf(a); // -1 = noch nicht gestartet
   const BASE = S.ntfyBase + (/[?&]test\b/.test(location.search) ? "-test" : ""); // ?test = eigener Testkanal
   const STATE_TOPIC = BASE + "-state";
-  const topicOf = (name) => BASE + "-" + slug(name);
-  const live = { act: store.get(P + "act", "0"), ok: null, inbox: [], seen: new Set(store.get(P + "seen", [])), es: [], stateT: 0 };
+  const live = { act: store.get(P + "act", "0"), ok: null, es: [], stateT: 0 };
   const uid = () => "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
   // Jede Nachricht trägt eine eigene ID (Tag "u…"), damit sie trotz zwei Servern nur einmal zählt.
@@ -158,25 +157,17 @@
     setTimeout(() => t.classList.add("in"), 20); setTimeout(() => { t.classList.remove("in"); setTimeout(() => t.remove(), 400); }, 9000);
   }
 
-  function addInbox(m, notify) {
-    if (m.tags.includes("act") || live.inbox.some((x) => x.id === m.id)) return;
-    live.inbox.push(m);
-    if (notify) { alertUser(); toast(m.title, m.message); }
-    if (ui.redraw) ui.redraw();
-  }
   async function refresh(name, notify) {
     const sm = await poll(STATE_TOPIC);
     const s = stateFrom(sm);
     if (!s) setAct("0", false); // leerer Kanal (Server speichern 12 h) = noch nicht gestartet
     else if (s.t >= live.stateT) { live.stateT = s.t; setAct(s.st, notify); }
-    if (name) (await poll(topicOf(name))).forEach((m) => addInbox(m, notify));
   }
   async function startLive(name) {
     live.es.forEach((e) => e.close()); live.es = [];
     const since = Math.floor(Date.now() / 1000) - 5; // kleine Überlappung, Doppelte werden gefiltert
     try { await refresh(name, false); live.ok = true; } catch (e) { live.ok = false; }
     subscribe(STATE_TOPIC, onState, since);
-    if (name) subscribe(topicOf(name), (m) => addInbox(m, true), since);
     if (ui.redraw) ui.redraw();
   }
   // Sicherheitsnetz: alle 20 s nachschauen (falls das Handy die Verbindung still gekappt hat)
@@ -188,7 +179,7 @@
   const ui = { me: null, current: store.get(P + "tab", "role"), redraw: null };
 
   function shell(inner) {
-    app.innerHTML = `<header class="top"><span class="brand"><span class="logo"><img src="icon-180.png?v=6" alt=""></span> ${esc(S.title)}</span></header><main>${inner}</main>
+    app.innerHTML = `<header class="top"><span class="brand"><span class="logo"><img src="icon-180.png?v=7" alt=""></span> ${esc(S.title)}</span></header><main>${inner}</main>
     <footer class="foot">Golf &amp; Country Club Seegarten · Silvester 2026 · Alle Figuren und Firmen sind frei erfunden.</footer>`;
   }
 
@@ -207,7 +198,7 @@
     ui.redraw = null;
     shell(`
       <section class="hero">
-        <div class="crest"><img src="icon-512.png?v=6" alt=""></div>
+        <div class="crest"><img src="icon-512.png?v=7" alt=""></div>
         <p class="kicker">Golf &amp; Country Club Seegarten · Silvester 2026</p>
         <h1>${esc(S.title)}</h1>
         <p class="sub">${esc(S.subtitle)}</p>
@@ -237,7 +228,7 @@
     const [pname, rkey] = ui.me; const role = S.roles[rkey]; const ctx = makeCtx(rkey);
     const m = document.createElement("div"); m.className = "modal";
     m.innerHTML = `<div class="sheet">
-      <div class="crest"><img src="icon-512.png?v=6" alt=""></div>
+      <div class="crest"><img src="icon-512.png?v=7" alt=""></div>
       <p class="kicker">Willkommen im Seegarten, ${esc(pname)}</p>
       <p class="small">Am Silvesterabend bist du</p>
       <h1>${tpl("{me.name}", ctx)}</h1>
@@ -263,7 +254,7 @@
     const isMaster = norm(pname) === norm(S.master);
 
     shell(`
-      <div class="cover gone" id="cover"><div><div class="crest"><img src="icon-512.png?v=6" alt=""></div><p>Geheime Rollenkarte von</p><h2>${esc(pname)}</h2><button class="btn gold" id="open">Antippen zum Öffnen</button></div></div>
+      <div class="cover gone" id="cover"><div><div class="crest"><img src="icon-512.png?v=7" alt=""></div><p>Geheime Rollenkarte von</p><h2>${esc(pname)}</h2><button class="btn gold" id="open">Antippen zum Öffnen</button></div></div>
       <section class="rolehead">
         <p class="small">${esc(pname)}${isMaster ? " · Spielleitung" : ""}</p>
         <h1>${tpl("{me.name}", ctx)}</h1>
@@ -284,8 +275,7 @@
       if (isMaster) t.push(["lead", "🎬 Spielleitung"]);
       t.push(["role", "Meine Rolle"], ["look", "Outfit & Mitbringen"]);
       ACTS.forEach((a, i) => { if (i <= ai) t.push([a, a === "sol" ? "Auflösung" : S.actTitles[a].split(" – ")[0]]); });
-      const unread = live.inbox.filter((m) => !live.seen.has(m.id)).length;
-      t.push(["msg", "Nachrichten" + (unread ? ` (${unread})` : "")], ["guests", "Gäste"], ["rules", "Regeln"]);
+      t.push(["guests", "Gäste"], ["rules", "Regeln"]);
       return t;
     }
 
@@ -312,7 +302,9 @@
       if (k === "lead") return drawLead(c);
       if (ACTS.includes(k)) {
         if (k === "sol") { c.innerHTML = render(S.narrator.solution, ctx); return; }
-        c.innerHTML = `<p class="kicker">${esc(S.actTitles[k])}</p><h2>Deine Aufgaben</h2><div class="readcare">📖 Lies deine Aufgaben für diesen Akt <b>sorgfältig und ganz</b> durch, bevor es losgeht.</div>` + render(role.acts[k], ctx) + `<p class="hint">Den Erzähltext liest Nick vor.</p>`;
+        c.innerHTML = `<p class="kicker">${esc(S.actTitles[k])}</p><h2>Deine Aufgaben</h2><div class="readcare">📖 Lies deine Aufgaben für diesen Akt <b>sorgfältig und ganz</b> durch, bevor es losgeht.</div>` + render(role.acts[k], ctx) +
+          S.events.filter((e) => e.act === k && e.to.includes(rkey)).map((e) => `<div class="surprise"><p class="kicker">🤫 Überraschung – nur für dich</p><h3>${esc(e.title)}</h3>${render(e.text, ctx)}<p class="small">Mach das irgendwann während dieses Akts – unauffällig, ohne den Text zu zeigen.</p></div>`).join("") +
+          `<p class="hint">Den Erzähltext liest Nick vor.</p>`;
         return;
       }
       if (k === "role") {
@@ -328,23 +320,11 @@
           `<div class="btnrow"><button class="btn gold" id="print">🖨️ Requisiten drucken</button><button class="btn" id="rewelcome">Willkommensfenster nochmals zeigen</button></div>`;
         $("#print").onclick = () => printProps(role.props, ctx);
         $("#rewelcome").onclick = showWelcome;
-      } else if (k === "msg") {
-        drawMessages(c);
       } else if (k === "guests") {
         c.innerHTML = guestList(ctx);
       } else if (k === "rules") {
         c.innerHTML = render(S.rules, ctx);
       }
-    }
-
-    function drawMessages(c) {
-      const msgs = live.inbox.slice().reverse();
-      msgs.forEach((m) => live.seen.add(m.id)); store.set(P + "seen", [...live.seen]);
-      c.innerHTML = `<h2>Geheime Nachrichten</h2>` +
-        (msgs.length ? msgs.map((m) => `<div class="msg"><div class="mt">${esc(m.title || "")}<span>${new Date(m.time * 1000).toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit" })}</span></div><div>${esc(m.message || "")}</div></div>`).join("")
-          : `<p class="hint">Noch keine Nachrichten. Während des Abends kann Nick dir hier geheime Anweisungen schicken – mit Ton und Vibration, solange die Seite offen ist.</p>`) +
-        `<hr><p class="hint">📱 Tipp für den Abend: Lass diese Seite offen und den Ton an. Wenn das Handy gesperrt war, zeigt die Seite beim Entsperren sofort alles Neue an.</p>`;
-      drawStatus();
     }
 
     // ---------- Spielleitung (nur Nick) ----------
@@ -353,13 +333,10 @@
       const ai = actIdx(live.act);
       const next = ai + 1 < ACTS.length ? ACTS[ai + 1] : null;
       const nextLabel = { a1: "▶ Spiel starten", a2: "▶ Akt 2 starten", a3: "▶ Akt 3 starten", fin: "▶ Finale starten", sol: "🔓 Auflösung freigeben" }[next];
-      const sent = new Set(store.get(P + "sentEvents", []));
       const nprop = (id) => `<figure class="props"><figcaption>Requisit: ${esc(S.props[id].title)}</figcaption>${tpl(S.props[id].html, nctx)}</figure><button class="btn small" data-print="${id}">🖨️ Drucken</button>`;
       const sec = (title, body, open) => `<details class="nsec" ${open ? "open" : ""}><summary>${title}</summary><div class="nbody">${body}</div></details>`;
       const readFor = { a1: N.prolog + "\n\n---\n\n" + N.a1, a2: N.a2, a3: N.a3, fin: N.fin, sol: N.solution };
       const props = { a1: "chat", a2: "health", a3: "redekarte" };
-      const events = S.events.filter((e) => e.to.some((r) => makeCtx().present.has(r)));
-      const who = (e) => e.to.filter((r) => nctx.present.has(r)).map((r) => nctx.player[r]).join(" & ");
 
       c.innerHTML = `
         <h2>Spielleitung</h2>
@@ -371,16 +348,6 @@
         <h3>Jetzt vorlesen</h3>
         ${ai < 0 ? `<p class="hint">Sobald du startest, erscheinen hier Prolog und Erzähltext von Akt 1.</p>` :
           `<div class="readbox">${live.act === "sol" ? render(N.solution, nctx) : render(readFor[live.act], nctx) + (props[live.act] ? nprop(props[live.act]) : "")}</div>`}
-
-        <h3>Geheime Ereignisse</h3>
-        <p class="hint">Schickt einzelnen Spielern eine geheime Nachricht aufs Handy. Du siehst nur, <b>wer</b> sie bekommt – nicht, was drinsteht.</p>
-        <div class="events">${events.map((e) => `<div class="ev ${sent.has(e.id) ? "done" : ""}"><div><b>${esc(e.label)}</b><br><small>${esc(S.actTitles[e.act].split(" – ")[0])} · an ${esc(who(e))}</small></div><button class="btn small ${sent.has(e.id) ? "ghost" : ""}" data-ev="${e.id}">${sent.has(e.id) ? "Nochmals" : "Senden"}</button></div>`).join("")}</div>
-
-        <h3>Eigene Nachricht</h3>
-        <div class="who">${ROSTER.map(([n]) => `<label><input type="checkbox" value="${esc(n)}" class="rcpt"> ${esc(n)}</label>`).join("")}</div>
-        <div class="btnrow"><button class="btn small ghost" id="selall">Alle auswählen</button></div>
-        <textarea id="ctext" rows="3" placeholder="z.B. Alle an den Tisch – das Dessert ist da!"></textarea>
-        <button class="btn" id="csend">Nachricht senden</button>
 
         <h3>Vorbereitung & Ablauf</h3>
         ${sec("📖 So funktioniert die Spielleitung", render(N.howto, nctx))}
@@ -394,7 +361,7 @@
       app.querySelectorAll("[data-print]").forEach((b) => b.onclick = () => printProps([b.dataset.print], nctx));
       const adv = $("#advance");
       if (adv) adv.onclick = async () => {
-        if (!confirm(`${nextLabel.replace(/^\S+ /, "")}? Alle bekommen jetzt eine Nachricht.`)) return;
+        if (!confirm(`${nextLabel.replace(/^\S+ /, "")}? Alle Handys schalten jetzt um.`)) return;
         adv.disabled = true; msg("");
         try {
           await publish(STATE_TOPIC, "state", "STATE:" + next);
@@ -402,27 +369,9 @@
           setAct(next, false);
         } catch (e) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); adv.disabled = false; }
       };
-      app.querySelectorAll("[data-ev]").forEach((b) => b.onclick = async () => {
-        const e = S.events.find((x) => x.id === b.dataset.ev);
-        if (!confirm(`„${e.label}“ an ${who(e)} senden?`)) return;
-        b.disabled = true;
-        try {
-          await Promise.all(e.to.filter((r) => nctx.present.has(r)).map((r) => publish(topicOf(nctx.player[r]), e.title, plain(e.text, makeCtx(r)), ["secret"])));
-          sent.add(e.id); store.set(P + "sentEvents", [...sent]); drawLead(c);
-        } catch (x) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); b.disabled = false; }
-      });
-      $("#selall").onclick = () => app.querySelectorAll(".rcpt").forEach((x) => x.checked = true);
-      $("#csend").onclick = async () => {
-        const to = [...app.querySelectorAll(".rcpt:checked")].map((x) => x.value); const text = $("#ctext").value.trim();
-        if (!to.length || !text) return msg("Bitte Empfänger auswählen und Text eingeben.");
-        $("#csend").disabled = true;
-        try { await Promise.all(to.map((n) => publish(topicOf(n), "📣 Nachricht von der Spielleitung", text, ["custom"]))); $("#ctext").value = ""; msg(""); $("#csend").textContent = "Gesendet ✓"; }
-        catch (x) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); }
-        setTimeout(() => { $("#csend").disabled = false; $("#csend").textContent = "Nachricht senden"; }, 2000);
-      };
       $("#reset").onclick = async () => {
         if (!confirm("Spiel zurücksetzen? Alle Akte werden wieder gesperrt.")) return;
-        try { await publish(STATE_TOPIC, "state", "STATE:0"); store.del(P + "sentEvents"); setAct("0", false); } catch (e) { msg("Zurücksetzen fehlgeschlagen."); }
+        try { await publish(STATE_TOPIC, "state", "STATE:0"); setAct("0", false); } catch (e) { msg("Zurücksetzen fehlgeschlagen."); }
       };
     }
 
