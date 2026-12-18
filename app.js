@@ -236,7 +236,7 @@
       <p class="small">Am Silvesterabend bist du</p>
       <h1>${tpl("{me.name}", ctx)}</h1>
       <p class="job">${tpl("{me.job}", ctx)}</p>
-      <div class="readcare">📖 <b>Bitte lies alle Texte sorgfältig durch</b> – dieses Fenster, deine ganze Rolle und später jeden Akt. Jedes Detail kann am Abend wichtig werden.</div>
+      <div class="readcare">📖 <b>Lies alles sorgfältig durch</b> – jedes Detail kann wichtig werden.</div>
       <div class="pub">${render(role.pub, ctx)}</div>
       <h3>So siehst du aus</h3>${render(role.costume, ctx)}
       <h3>Das bringst du mit</h3>
@@ -285,7 +285,7 @@
     function drawStatus() {
       const ai = actIdx(live.act);
       let h = "";
-      if (ai < 0) h = `<div class="status wait"><b>Das Spiel hat noch nicht begonnen.</b> Nick startet es am Abend – diese Seite schaltet dann von selbst um (mit Ton). Am Abend einfach offen lassen. Bis dahin: Rolle lesen, Outfit planen, Requisiten drucken.</div>`;
+      if (ai < 0) h = `<div class="status wait"><b>Noch nicht gestartet.</b> Nick startet am Abend – die Seite schaltet dann von selbst um. Einfach offen lassen.</div>`;
       else h = `<div class="status on"><span class="dot"></span> Jetzt läuft: <b>${esc(S.actTitles[live.act])}</b>${live.act !== "sol" ? ` <button class="linkbtn" data-goto="${live.act}">Aufgaben ansehen →</button>` : ""}</div>`;
       if (live.ok === false) h += `<div class="status warn">Keine Verbindung zur Spielsteuerung. <button class="linkbtn" id="retry">Nochmals versuchen</button></div>`;
       $("#status").innerHTML = h;
@@ -305,16 +305,25 @@
       if (k === "lead") return drawLead(c);
       if (ACTS.includes(k)) {
         if (k === "sol") { c.innerHTML = render(S.narrator.solution, ctx); return; }
-        c.innerHTML = `<p class="kicker">${esc(S.actTitles[k])}</p><h2>Deine Aufgaben</h2><div class="readcare">📖 Lies deine Aufgaben für diesen Akt <b>sorgfältig und ganz</b> durch, bevor es losgeht.</div>` + render(role.acts[k], ctx) +
+        c.innerHTML = `<p class="kicker">${esc(S.actTitles[k])}</p><h2>Deine Aufgaben</h2><div class="readcare">📖 Erst <b>ganz durchlesen</b>, dann loslegen.</div>` + render(role.acts[k], ctx) +
           S.events.filter((e) => e.act === k && e.to.includes(rkey)).map((e) => `<div class="surprise"><p class="kicker">🤫 Überraschung – nur für dich</p><h3>${esc(e.title)}</h3>${render(e.text, ctx)}<p class="small">Mach das irgendwann während dieses Akts – unauffällig, ohne den Text zu zeigen.</p></div>`).join("") +
           `<p class="hint">Den Erzähltext liest Nick vor.</p>`;
         return;
       }
       if (k === "role") {
-        c.innerHTML = `<div class="readcare">📖 <b>Bitte lies alles sorgfältig durch – am besten mehrmals.</b> Deine Geheimnisse, Lügen und dein Wissen über die anderen sind am Abend entscheidend.</div>` + render(role.intro, ctx) + (role.snob ? "<hr><h3>Worüber du lästerst</h3>" + render(role.snob, ctx) : "") +
-          "<hr>" + render(role.secrets, ctx) + "<hr>" + render(role.timeline, ctx) + "<hr>" + render(role.know, ctx) +
-          (role.side ? `<hr><div class="side">${render(role.side, ctx)}</div>` : "") +
-          `<hr><p class="hint">Deine Aufgaben für die einzelnen Akte erscheinen hier als neue Reiter, sobald Nick den Akt startet.</p>`;
+        const box = (cls, icon, title, sub, body) => `<div class="win ${cls}"><div class="win-h"><span class="win-i">${icon}</span><div><b>${title}</b><small>${sub}</small></div></div>${body}</div>`;
+        const part = (t, x) => x ? `<h4>${t}</h4>${render(x, ctx)}` : "";
+        const bad = role.murderer || role.accomplice;
+        c.innerHTML =
+          box("pubwin", "👀", "Das dürfen alle wissen", "Erzähl es ruhig – das steht auch auf der Startliste.",
+            render(role.pub, ctx) + part("So trittst du auf", role.snob)) +
+          box("secwin", "🤫", "Nur für dich – behalte es für dich", "Lies alles genau, am besten mehrmals. Zeig es niemandem.",
+            render(role.intro, ctx) +
+            part(bad ? "Die Wahrheit" : "Deine Geheimnisse", role.secrets) +
+            part(bad ? "Deine Version & Gefahren" : "Dein Abend – was wirklich war", role.timeline) +
+            part(bad ? "Womit du ablenkst" : "Was du über andere weisst", role.know) +
+            part("🎯 Nebenmission", role.side)) +
+          `<p class="hint">Deine Aufgaben pro Akt erscheinen als neue Reiter, sobald Nick den Akt startet.</p>`;
       } else if (k === "look") {
         c.innerHTML = `<h2>So siehst du aus</h2>` + render(role.costume, ctx) +
           `<h2>Das bringst du mit</h2><ul class="bring">${(S.bring[rkey] || []).map((b) => `<li>${inline(tpl(b, ctx))}</li>`).join("")}</ul>` +
@@ -356,7 +365,6 @@
         ${sec("📖 So funktioniert die Spielleitung", render(N.howto, nctx))}
         ${sec("⏱️ Ablauf des Abends", render(N.schedule, nctx))}
         ${sec("✅ Checkliste", render(S.hostGuide, nctx))}
-        ${sec("📚 Alle Erzähltexte im Voraus", sec("Prolog", render(N.prolog, nctx)) + sec(S.actTitles.a1, render(N.a1, nctx) + nprop("chat")) + sec(S.actTitles.a2, render(N.a2, nctx) + nprop("health")) + sec(S.actTitles.a3, render(N.a3, nctx) + nprop("redekarte")) + sec(S.actTitles.fin, render(N.fin, nctx)))}
         ${sec("👥 Gästeliste", guestList(nctx))}
         <div class="btnrow" style="margin-top:14px"><button class="btn small ghost" id="reset">Spiel zurücksetzen</button></div>`;
 
