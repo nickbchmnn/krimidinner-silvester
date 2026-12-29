@@ -270,3 +270,13 @@ blockquote { padding: .5em .8em; margin: .5em 0; }
 .secwin .win-h { background: var(--green); color: #fff; margin-top: -4px; }
 .secwin .win-h b { color: #fff; }
 .secwin blockquote { border-left-color: var(--red); background: #fdf3f2; }
+
+/* Codes der Spielleitung */
+.codebox { background: #fff; border: 1.5px solid var(--brass); border-radius: 12px; padding: 12px 14px; margin: 8px 0; }
+.codebox label { display: block; font-weight: 700; margin-bottom: 6px; }
+.coderow { display: flex; gap: 8px; }
+.coderow input { flex: 1; min-width: 0; font-size: 16px; }
+.codebox .err { margin: 6px 0 0; }
+.codeshow { background: var(--green); color: #fff; border-radius: 14px; padding: 14px; margin: 12px 0; text-align: center; }
+.codeshow b { display: block; color: #fff; font-size: 2.1rem; line-height: 1.25; letter-spacing: .04em; }
+.codeshow small { display: block; }

@@ -1,4 +1,4 @@
-/* Letzter Abschlag – Krimidinner-App für einen Abend (statisch + öffentliche ntfy-Server für die Live-Steuerung) */
+/* Letzter Abschlag – Krimidinner-App für einen Abend (rein statisch, Phasen öffnen sich mit dem Code der Spielleitung) */
 (function () {
   "use strict";
   const K = "Seegarten-2026-Abschlag";
@@ -79,100 +79,53 @@
   }
   const render = (s, ctx) => md(tpl(s, ctx));
 
-  // ---------- Live-Steuerung über zwei öffentliche ntfy-Server (einer als Reserve) ----------
-  const SERVERS = ["https://ntfy.envs.net", "https://ntfy.adminforge.de"];
+  // ---------- Phasen: jede ist mit ihrem eigenen Code verschlüsselt, den nur die Spielleitung sieht ----------
   const ACTS = ["a1", "a2", "a3", "fin", "sol"];
   const actIdx = (a) => ACTS.indexOf(a); // -1 = noch nicht gestartet
-  const BASE = S.ntfyBase + (/[?&]test\b/.test(location.search) ? "-test" : ""); // ?test = eigener Testkanal
-  const STATE_TOPIC = BASE + "-state";
-  const live = { act: store.get(P + "act", "0"), ok: null, es: [], stateT: 0 };
-  const uid = () => "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-
-  // Jede Nachricht trägt eine eigene ID (Tag "u…"), damit sie trotz zwei Servern nur einmal zählt.
-  function normMsg(m) {
-    const u = (m.tags || []).find((t) => /^u[a-z0-9]{6,}$/.test(t));
-    return { id: u || m.id, time: m.time, title: m.title || "", message: m.message || "", tags: m.tags || [] };
+  const V = window.__P;
+  const live = { act: "0", codes: null }; // codes: nur bei der Spielleitung, nach Eingabe der PIN
+  const bytesToB64 = (u) => btoa(String.fromCharCode(...u));
+  async function keyFrom(code) { // Code oder PIN -> Schlüssel (Gross-/Kleinschreibung und Leerzeichen egal)
+    const raw = new TextEncoder().encode(norm(code).replace(/[^a-z0-9]/g, ""));
+    const k = await crypto.subtle.importKey("raw", raw, "PBKDF2", false, ["deriveBits"]);
+    return bytesToB64(new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: b64ToBytes(V.salt), iterations: V.it }, k, 256)));
   }
-  async function publish(topic, title, message, tags) {
-    const body = JSON.stringify({ topic, title, message, tags: [uid()].concat(tags || []) });
-    const res = await Promise.allSettled(SERVERS.map((s) => fetch(s + "/", { method: "POST", body, cache: "no-store" }).then((r) => { if (!r.ok) throw new Error(r.status); })));
-    if (!res.some((r) => r.status === "fulfilled")) throw new Error("kein Server erreichbar");
-  }
-  async function poll(topic) {
-    const res = await Promise.allSettled(SERVERS.map((s) => fetch(`${s}/${topic}/json?poll=1&since=all`, { cache: "no-store" })
-      .then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); })));
-    if (!res.some((r) => r.status === "fulfilled")) throw new Error("kein Server erreichbar");
-    const seen = new Map();
-    res.forEach((r) => { if (r.status !== "fulfilled") return;
-      r.value.split("\n").filter(Boolean).forEach((l) => { try { const m = JSON.parse(l); if (m.event === "message") { const n = normMsg(m); if (!seen.has(n.id)) seen.set(n.id, n); } } catch (e) {} }); });
-    return [...seen.values()].sort((a, b) => a.time - b.time);
-  }
-  function subscribe(topic, onMsg, since) {
-    SERVERS.forEach((s) => {
-      try {
-        const es = new EventSource(`${s}/${topic}/sse?since=${since}`);
-        es.onmessage = (e) => { try { const m = JSON.parse(e.data); if (m.event === "message") onMsg(normMsg(m)); } catch (x) {} };
-        live.es.push(es);
-      } catch (e) {}
-    });
-  }
-  function stateFrom(msgs) {
-    let st = null, t = 0;
-    msgs.forEach((m) => { if (/^STATE:/.test(m.message) && m.time >= t) { st = m.message.slice(6); t = m.time; } });
-    return st === null ? null : { st, t };
-  }
-  function setAct(a, fromLive) {
-    if (a === null || a === undefined) return;
-    const changed = a !== live.act;
-    live.act = a; store.set(P + "act", a);
-    if (changed && fromLive) {
-      if (actIdx(a) >= 0) { alertUser(); toast("⛳ " + (S.actTitles[a] || ""), a === "sol" ? "Die Auflösung ist freigegeben." : "Alle an den Tisch! Neue Aufgaben sind freigeschaltet."); if (ui.current !== "lead") ui.current = a; }
-    }
-    if (ui.redraw) ui.redraw();
-  }
-  function onState(m) { const s = stateFrom([m]); if (s && s.t >= live.stateT) { live.stateT = s.t; setAct(s.st, true); } }
-
-  // Ton & Vibration
-  let audioCtx = null;
-  function unlockAudio() { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === "suspended") audioCtx.resume(); } catch (e) {} }
-  document.addEventListener("pointerdown", unlockAudio, { once: false, passive: true });
-  function alertUser() {
-    try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) {}
+  async function decrypt(key, box) { // null = falscher Schlüssel
     try {
-      if (!audioCtx) return;
-      [0, 0.18].forEach((t, i) => {
-        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-        o.frequency.value = i ? 1046 : 784; o.type = "sine";
-        g.gain.setValueAtTime(0.0001, audioCtx.currentTime + t);
-        g.gain.exponentialRampToValueAtTime(0.25, audioCtx.currentTime + t + 0.02);
-        g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + t + 0.35);
-        o.connect(g).connect(audioCtx.destination); o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.4);
-      });
-    } catch (e) {}
+      const u = b64ToBytes(box); const k = await crypto.subtle.importKey("raw", b64ToBytes(key), "AES-GCM", false, ["decrypt"]);
+      return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: u.slice(0, 12) }, k, u.slice(12))));
+    } catch (e) { return null; }
   }
+  // Öffnet Phase a samt allen früheren (jede Phase enthält den Schlüssel der vorherigen).
+  async function openPhase(a, key) {
+    const got = [];
+    for (let i = actIdx(a), k = key; i >= 0; i--) { const d = await decrypt(k, V.p[ACTS[i]]); if (!d) return false; got.push([ACTS[i], d]); k = d.prev; }
+    got.forEach(([id, d]) => {
+      for (const r in d.acts) S.roles[r].acts[id] = d.acts[r];
+      S.events = S.events.filter((e) => e.act !== id).concat(d.events);
+      Object.assign(S.narrator, d.narrator); Object.assign(S.props, d.props);
+    });
+    live.act = a; store.set(P + "open", { a, key });
+    return true;
+  }
+  async function tryCode(code) { // passt der Code zu einer noch geschlossenen Phase?
+    const key = await keyFrom(code);
+    for (const a of ACTS.slice(actIdx(live.act) + 1)) if (await openPhase(a, key)) return a;
+    return null;
+  }
+  async function restore() { // nach dem Neuladen wieder öffnen
+    const o = store.get(P + "open", null); live.act = "0"; live.codes = null;
+    if (o && actIdx(o.a) >= 0) await openPhase(o.a, o.key);
+    const m = store.get(P + "lead", null); if (m) live.codes = await decrypt(m, V.m);
+  }
+  const lockAll = () => { store.del(P + "open"); live.act = "0"; };
+
   function toast(title, text) {
     const t = document.createElement("div"); t.className = "toast";
     t.innerHTML = `<b>${esc(title || "")}</b><div>${esc(text || "")}</div>`;
     t.onclick = () => t.remove(); document.body.appendChild(t);
     setTimeout(() => t.classList.add("in"), 20); setTimeout(() => { t.classList.remove("in"); setTimeout(() => t.remove(), 400); }, 9000);
   }
-
-  async function refresh(name, notify) {
-    const sm = await poll(STATE_TOPIC);
-    const s = stateFrom(sm);
-    if (!s) setAct("0", false); // leerer Kanal (Server speichern 12 h) = noch nicht gestartet
-    else if (s.t >= live.stateT) { live.stateT = s.t; setAct(s.st, notify); }
-  }
-  async function startLive(name) {
-    live.es.forEach((e) => e.close()); live.es = [];
-    const since = Math.floor(Date.now() / 1000) - 5; // kleine Überlappung, Doppelte werden gefiltert
-    try { await refresh(name, false); live.ok = true; } catch (e) { live.ok = false; }
-    subscribe(STATE_TOPIC, onState, since);
-    if (ui.redraw) ui.redraw();
-  }
-  // Sicherheitsnetz: alle 20 s nachschauen (falls das Handy die Verbindung still gekappt hat)
-  setInterval(() => { if (ui.me && !document.hidden) refresh(ui.me[0], true).then(() => { if (live.ok === false) { live.ok = true; if (ui.redraw) ui.redraw(); } }).catch(() => {}); }, 20000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && ui.me) startLive(ui.me[0]); });
 
   // ---------- App ----------
   const app = $("#app");
@@ -186,13 +139,13 @@
     <footer class="foot">Golf &amp; Country Club Seegarten · Silvester 2026 · Alle Figuren und Firmen sind frei erfunden.</footer>`;
   }
 
-  function start() {
+  async function start() {
     const myName = store.get(P + "me", null);
     const entry = myName && ROSTER.find((p) => norm(p[0]) === norm(myName));
     if (!entry) return viewLogin();
     ui.me = entry;
+    await restore();
     viewPlayer();
-    startLive(entry[0]);
     if (!store.get(P + "welcomed", false)) showWelcome();
   }
 
@@ -270,7 +223,7 @@
 
     $("#open").onclick = () => $("#cover").classList.add("gone");
     $("#hide").onclick = () => { $("#cover").classList.remove("gone"); window.scrollTo(0, 0); };
-    $("#logout").onclick = () => { if (confirm("Abmelden? (Nur nötig, wenn du dich vertippt hast.)")) { store.del(P + "me"); store.del(P + "welcomed"); live.es.forEach((e) => e.close()); viewLogin(); } };
+    $("#logout").onclick = () => { if (confirm("Abmelden? (Nur nötig, wenn du dich vertippt hast.)")) { store.del(P + "me"); store.del(P + "welcomed"); store.del(P + "lead"); lockAll(); viewLogin(); } };
 
     function tabs() {
       const ai = actIdx(live.act);
@@ -285,12 +238,20 @@
     function drawStatus() {
       const ai = actIdx(live.act);
       let h = "";
-      if (ai < 0) h = `<div class="status wait"><b>Noch nicht gestartet.</b> Nick startet am Abend – die Seite schaltet dann von selbst um. Einfach offen lassen.</div>`;
+      if (ai < 0) h = `<div class="status wait"><b>Noch nicht gestartet.</b> ${isMaster ? "Du startest am Abend im Reiter «Spielleitung»." : "Nick startet am Abend und sagt dann den Code für Akt 1 an."}</div>`;
       else h = `<div class="status on"><span class="dot"></span> Jetzt läuft: <b>${esc(S.actTitles[live.act])}</b>${live.act !== "sol" ? ` <button class="linkbtn" data-goto="${live.act}">Aufgaben ansehen →</button>` : ""}</div>`;
-      if (live.ok === false) h += `<div class="status warn">Keine Verbindung zur Spielsteuerung. <button class="linkbtn" id="retry">Nochmals versuchen</button></div>`;
+      if (!isMaster && ai < ACTS.length - 1) h += `<form class="codebox" id="codeform"><label for="code">Code von Nick</label><div class="coderow"><input type="text" id="code" placeholder="z.B. Golf 12" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="btn gold">Öffnen</button></div><p class="err" id="codeerr" role="alert"></p></form>`;
       $("#status").innerHTML = h;
       app.querySelectorAll("[data-goto]").forEach((b) => b.onclick = () => { ui.current = b.dataset.goto; draw(); });
-      const r = $("#retry"); if (r) r.onclick = () => startLive(pname);
+      const f = $("#codeform");
+      if (f) f.onsubmit = async (e) => {
+        e.preventDefault();
+        const v = $("#code").value, btn = $("button", f), err = $("#codeerr"); if (!norm(v)) return;
+        btn.disabled = true; err.textContent = "";
+        let a = null, broken = false; try { a = await tryCode(v); } catch (x) { broken = true; }
+        if (a) { ui.current = a; draw(); toast("⛳ " + S.actTitles[a], a === "sol" ? "Die Auflösung ist offen." : "Deine neuen Aufgaben sind da."); return; }
+        btn.disabled = false; err.textContent = broken ? "Dieser Browser kann den Code nicht prüfen. Öffne die Seite bitte in Safari oder Chrome." : "Dieser Code öffnet nichts Neues. Prüf die Schreibweise oder frag Nick.";
+      };
     }
 
     function draw() {
@@ -323,7 +284,7 @@
             part(bad ? "Deine Version & Gefahren" : "Dein Abend – was wirklich war", role.timeline) +
             part(bad ? "Womit du ablenkst" : "Was du über andere weisst", role.know) +
             part("🎯 Nebenmission", role.side)) +
-          `<p class="hint">Deine Aufgaben pro Akt erscheinen als neue Reiter, sobald Nick den Akt startet.</p>`;
+          `<p class="hint">Deine Aufgaben pro Akt erscheinen als neue Reiter, sobald du den Code eingibst, den Nick ansagt.</p>`;
       } else if (k === "look") {
         c.innerHTML = `<h2>So siehst du aus</h2>` + render(role.costume, ctx) +
           `<h2>Das bringst du mit</h2><ul class="bring">${(S.bring[rkey] || []).map((b) => `<li>${inline(tpl(b, ctx))}</li>`).join("")}</ul>` +
@@ -341,6 +302,7 @@
 
     // ---------- Spielleitung (nur Nick) ----------
     function drawLead(c) {
+      if (!live.codes) return drawPin(c);
       const N = S.narrator; const nctx = makeCtx(null);
       const ai = actIdx(live.act);
       const next = ai + 1 < ACTS.length ? ACTS[ai + 1] : null;
@@ -354,7 +316,7 @@
         <h2>Spielleitung</h2>
         <div class="lead-state">Status: <b>${ai < 0 ? "Noch nicht gestartet" : esc(S.actTitles[live.act])}</b></div>
         ${next ? `<button class="btn gold big" id="advance">${nextLabel}</button>` : `<p>Alles freigegeben. Prost Neujahr! 🍾</p>`}
-        <p class="hint">Alle Handys, auf denen die Seite offen ist, schalten sofort um (Ton + Vibration). Gesperrte Handys zeigen den neuen Akt beim Entsperren.</p>
+        ${ai < 0 ? `<p class="hint">Nach dem Start siehst du hier den Code, den du allen ansagst.</p>` : `<div class="codeshow"><small>Code für ${esc(S.actTitles[live.act].split(" – ")[0])} – sag ihn laut an</small><b>${esc(live.codes[live.act])}</b><small>Er öffnet auch alle früheren Akte.</small></div>`}
         <div id="leadmsg" class="err"></div>
 
         <h3>Jetzt vorlesen</h3>
@@ -372,17 +334,25 @@
       app.querySelectorAll("[data-print]").forEach((b) => b.onclick = () => printProps([b.dataset.print], nctx));
       const adv = $("#advance");
       if (adv) adv.onclick = async () => {
-        if (!confirm(`${nextLabel.replace(/^\S+ /, "")}? Alle Handys schalten jetzt um.`)) return;
+        if (!confirm(`${nextLabel.replace(/^\S+ /, "")}? Danach siehst du den Code zum Ansagen.`)) return;
         adv.disabled = true; msg("");
-        try {
-          await publish(STATE_TOPIC, "state", "STATE:" + next);
-          live.stateT = Math.floor(Date.now() / 1000);
-          setAct(next, false);
-        } catch (e) { msg("Senden fehlgeschlagen – Internetverbindung prüfen."); adv.disabled = false; }
+        let ok = false; try { ok = await openPhase(next, await keyFrom(live.codes[next])); } catch (e) {}
+        if (ok) { draw(); window.scrollTo(0, 0); } else { msg("Das hat nicht geklappt. Lade die Seite neu und versuch es nochmals."); adv.disabled = false; }
       };
-      $("#reset").onclick = async () => {
-        if (!confirm("Spiel zurücksetzen? Alle Akte werden wieder gesperrt.")) return;
-        try { await publish(STATE_TOPIC, "state", "STATE:0"); setAct("0", false); } catch (e) { msg("Zurücksetzen fehlgeschlagen."); }
+      $("#reset").onclick = () => {
+        if (!confirm("Spiel zurücksetzen? Das gilt nur für dieses Handy. Wer schon einen Code eingegeben hat, sperrt sein Handy mit «Abmelden» wieder.")) return;
+        lockAll(); draw();
+      };
+    }
+
+    function drawPin(c) {
+      c.innerHTML = `<h2>Spielleitung</h2><p>Gib einmal deine PIN ein. Danach merkt sich dieses Handy die Spielleitung.</p>
+        <form class="codebox" id="pinform"><label for="pin">PIN der Spielleitung</label><div class="coderow"><input type="text" id="pin" inputmode="numeric" autocomplete="off"><button class="btn gold">Weiter</button></div><p class="err" id="pinerr" role="alert"></p></form>`;
+      $("#pinform").onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = $("#pinform button"); btn.disabled = true; $("#pinerr").textContent = "";
+        let key = null; try { key = await keyFrom($("#pin").value); live.codes = await decrypt(key, V.m); } catch (x) {}
+        if (live.codes) { store.set(P + "lead", key); draw(); } else { btn.disabled = false; $("#pinerr").textContent = "Diese PIN stimmt nicht."; }
       };
     }
 
