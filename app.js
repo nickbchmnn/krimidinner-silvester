@@ -195,7 +195,7 @@
       <h3>Das bringst du mit</h3>
       <ul class="bring">${(S.bring[rkey] || []).map((b) => `<li>${inline(tpl(b, ctx))}</li>`).join("")}</ul>
       <p class="hint">Alles Weitere – deine Geheimnisse, deine Lügen und was du über die anderen weisst – findest du gleich in deiner Rolle. Zeig sie niemandem!</p>
-      <div class="btnrow center"><button class="btn" id="wprint">🖨️ Requisiten drucken</button><button class="btn gold" id="wok">Verstanden – zu meiner Rolle</button></div>
+      <div class="btnrow center"><button class="btn" id="wprint">🖨️ Requisiten als PDF</button><button class="btn gold" id="wok">Verstanden – zu meiner Rolle</button></div>
     </div>`;
     document.body.appendChild(m);
     $("#wprint", m).onclick = () => printProps(role.props, ctx);
@@ -290,7 +290,7 @@
           `<h2>Das bringst du mit</h2><ul class="bring">${(S.bring[rkey] || []).map((b) => `<li>${inline(tpl(b, ctx))}</li>`).join("")}</ul>` +
           `<h2>Requisiten zum Ausdrucken</h2><p>${tpl(role.propNote || "", ctx)}</p>` +
           `<div class="props">${role.props.map((id) => `<figure><figcaption>${esc(S.props[id].title)}</figcaption>${tpl(S.props[id].html, ctx)}</figure>`).join("")}</div>` +
-          `<div class="btnrow"><button class="btn gold" id="print">🖨️ Requisiten drucken</button><button class="btn" id="rewelcome">Willkommensfenster nochmals zeigen</button></div>`;
+          `<div class="btnrow"><button class="btn gold" id="print">🖨️ Requisiten als PDF</button><button class="btn" id="rewelcome">Willkommensfenster nochmals zeigen</button></div>`;
         $("#print").onclick = () => printProps(role.props, ctx);
         $("#rewelcome").onclick = showWelcome;
       } else if (k === "guests") {
@@ -307,7 +307,7 @@
       const ai = actIdx(live.act);
       const next = ai + 1 < ACTS.length ? ACTS[ai + 1] : null;
       const nextLabel = { a1: "⛳ Abschlag – Spiel starten", a2: "⛳ Akt 2 starten", a3: "⛳ Akt 3 starten", fin: "⛳ Finale starten", sol: "🔓 Auflösung freigeben" }[next];
-      const nprop = (id) => `<figure class="props"><figcaption>Requisit: ${esc(S.props[id].title)}</figcaption>${tpl(S.props[id].html, nctx)}</figure><button class="btn small" data-print="${id}">🖨️ Drucken</button>`;
+      const nprop = (id) => `<figure class="props"><figcaption>Requisit: ${esc(S.props[id].title)}</figcaption>${tpl(S.props[id].html, nctx)}</figure><button class="btn small" data-print="${id}">🖨️ Als PDF</button>`;
       const sec = (title, body, open) => `<details class="nsec" ${open ? "open" : ""}><summary>${title}</summary><div class="nbody">${body}</div></details>`;
       const readFor = { a1: N.prolog + "\n\n---\n\n" + N.a1, a2: N.a2, a3: N.a3, fin: N.fin, sol: N.solution };
       const props = { a1: "chat", a2: "health", a3: "redekarte" };
@@ -374,11 +374,32 @@
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, fb); else fb();
   }
 
-  function printProps(ids, ctx) {
-    const p = $("#print");
-    p.innerHTML = ids.map((id) => `<div class="pp"><h3>${esc(S.props[id].title)}</h3>${tpl(S.props[id].html, ctx)}</div>`).join("");
-    document.body.classList.add("printing");
-    setTimeout(() => { window.print(); setTimeout(() => document.body.classList.remove("printing"), 500); }, 100);
+  // ---------- Requisiten als A4-PDF ----------
+  const loadJs = (src) => new Promise((ok, no) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => { s.remove(); no(new Error(src)); }; document.head.appendChild(s); });
+  async function printProps(ids, ctx) {
+    const name = "Letzter-Abschlag-Requisiten.pdf";
+    const m = document.createElement("div"); m.className = "modal"; let url = null;
+    const close = `<button class="btn" id="pdfclose">Schliessen</button>`;
+    const show = (html) => { m.innerHTML = `<div class="sheet pdfsheet">${html}</div>`; $("#pdfclose", m).onclick = () => { m.remove(); if (url) setTimeout(() => URL.revokeObjectURL(url), 60000); }; };
+    show(`<h2>Dein PDF wird erstellt …</h2><p>Das dauert ein paar Sekunden.</p><div class="btnrow center">${close}</div>`);
+    document.body.appendChild(m);
+    try {
+      if (!window.html2canvas) await loadJs("html2canvas.min.js?v=1.4.1");
+      if (!window.makePdf) await loadJs("pdf.js?v=10");
+      const blob = await window.makePdf(ids.map((id) => `<h3>${esc(S.props[id].title)}</h3>${tpl(S.props[id].html, ctx)}`));
+      if (!m.isConnected) return;
+      const file = new File([blob], name, { type: "application/pdf" });
+      const share = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+      const save = !(share && navigator.standalone); // iPhone-App vom Home-Bildschirm: nur über das Teilen-Menü zuverlässig
+      url = URL.createObjectURL(blob);
+      show(`<h2>Dein PDF ist bereit</h2><p>Format A4, zum Speichern und Ausdrucken.</p><div class="btnrow center">
+        ${save ? `<a class="btn gold" id="pdfsave" href="${url}" download="${name}">⬇️ PDF herunterladen</a>` : ""}
+        ${share ? `<button class="btn${save ? "" : " gold"}" id="pdfshare">📤 ${save ? "Teilen oder drucken" : "Speichern oder drucken"}</button>` : ""}${close}</div>
+        <p class="hint" id="pdfhint">Passiert nichts? Öffne die Seite direkt in Safari oder Chrome.</p>`);
+      if (share) $("#pdfshare", m).onclick = () => navigator.share({ files: [file] }).catch((e) => { if (e.name !== "AbortError") $("#pdfhint", m).textContent = "Das Teilen hat nicht geklappt. Öffne die Seite direkt in Safari oder Chrome."; });
+    } catch (e) {
+      if (m.isConnected) show(`<h2>Das hat nicht geklappt</h2><p>Prüf deine Internetverbindung und versuch es nochmals.</p><div class="btnrow center"><button class="btn gold" id="pdfretry">Nochmals versuchen</button>${close}</div>`), $("#pdfretry", m).onclick = () => { m.remove(); printProps(ids, ctx); };
+    }
   }
 
   start();

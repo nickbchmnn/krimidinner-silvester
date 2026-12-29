@@ -135,15 +135,13 @@ th { color: var(--green); font-weight: 700; text-transform: uppercase; font-size
 .doc-evidence { max-width: 260px; text-align: center; border: 2px dashed var(--red); }
 .doc-evidence .big { color: #a0703c; font-size: 2.5em; }
 
-#print { display: none; }
-@media print {
-  body.printing #app { display: none; }
-  body.printing #print { display: block; }
-  body { background: #fff; }
-  #print .pp { page-break-inside: avoid; margin-bottom: 18px; }
-  #print h3 { color: #555; font-size: 9pt; margin: 0 0 4px; }
-  .doc { box-shadow: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-}
+/* Vorlage für das A4-PDF, ausserhalb des Bildschirms (190 mm breit) */
+.pdfbox { position: absolute; left: -10000px; top: 0; width: 700px; background: #fff; }
+.pdfbox .pp { padding: 4px 0; background: #fff; text-align: center; }
+.pdfbox .doc { box-shadow: none; text-align: left; }
+.pdfbox .doc-flyer, .pdfbox .doc-card, .pdfbox .doc-evidence { text-align: center; }
+.pdfbox h3 { color: #555; font-size: 12px; margin: 0 0 6px; }
+.sheet.pdfsheet { text-align: center; }
 @media (max-width: 480px) {
   .hero h1 { font-size: 2.4rem; }
   .plist { columns: 1; }
